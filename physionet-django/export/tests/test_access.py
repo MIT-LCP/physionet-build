@@ -294,6 +294,25 @@ class ProjectAccessStatusTests(TestCase):
         self.assertEqual(self.get_with_bearer(expired).status_code, 401)
         self.assertEqual(self.get_with_bearer('not-a-real-token').status_code, 401)
 
+    def test_oauth_token_without_a_user_is_401(self):
+        """Client credentials tokens belong to an application, not to an account."""
+        application = Application.objects.create(
+            name='Client credentials client', client_type=Application.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=Application.GRANT_CLIENT_CREDENTIALS,
+        )
+        AccessToken.objects.create(
+            user=None, application=application, token='token-without-a-user',
+            scope='credentialing:read', expires=timezone.now() + timedelta(hours=1),
+        )
+        self.assertEqual(self.get_with_bearer('token-without-a-user').status_code, 401)
+
+    def test_invalid_bearer_token_gets_a_bearer_challenge(self):
+        for token in ('not-a-real-token', PersonalAccessToken.PREFIX + 'not-a-real-token'):
+            with self.subTest(token=token):
+                response = self.get_with_bearer(token)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response['WWW-Authenticate'], 'Bearer realm="api"')
+
     def test_session_login_is_authenticated(self):
         self.client.force_login(self.user)
         response = self.client.get(self.url())

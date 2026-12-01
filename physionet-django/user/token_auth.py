@@ -22,34 +22,6 @@ from user.models import PersonalAccessToken
 CREDENTIALING_READ_SCOPE = 'credentialing:read'
 
 
-class PersonalAccessTokenAuthentication(BaseAuthentication):
-    """
-    Authenticate requests sent with "Authorization: Bearer pnpat_...".
-
-    Bearer tokens without the personal token prefix are left for other
-    authentication classes (such as OAuth2Authentication) to handle.
-    """
-
-    def authenticate(self, request):
-        parts = get_authorization_header(request).split()
-        if len(parts) != 2 or parts[0].lower() != b'bearer':
-            return None
-        try:
-            token = parts[1].decode('ascii')
-        except UnicodeDecodeError:
-            return None
-        if not token.startswith(PersonalAccessToken.PREFIX):
-            return None
-
-        record = PersonalAccessToken.authenticate(token)
-        if record is None:
-            raise AuthenticationFailed('Invalid or expired token.')
-        return (record.user, record)
-
-    def authenticate_header(self, request):
-        return 'Bearer realm="api"'
-
-
 def _bearer_token(request):
     """The bearer token sent with a request, or None."""
     parts = get_authorization_header(request).split()
@@ -59,6 +31,28 @@ def _bearer_token(request):
         return parts[1].decode('ascii')
     except UnicodeDecodeError:
         return None
+
+
+class PersonalAccessTokenAuthentication(BaseAuthentication):
+    """
+    Authenticate requests sent with "Authorization: Bearer pnpat_...".
+
+    Bearer tokens without the personal token prefix are left for other
+    authentication classes (such as OAuth2Authentication) to handle.
+    """
+
+    def authenticate(self, request):
+        token = _bearer_token(request)
+        if token is None or not token.startswith(PersonalAccessToken.PREFIX):
+            return None
+
+        record = PersonalAccessToken.authenticate(token)
+        if record is None:
+            raise AuthenticationFailed('Invalid or expired token.')
+        return (record.user, record)
+
+    def authenticate_header(self, request):
+        return 'Bearer realm="api"'
 
 
 class AccountStatusTokenAuthentication(BaseAuthentication):
@@ -94,7 +88,7 @@ class AccountStatusTokenAuthentication(BaseAuthentication):
         if not valid:
             raise AuthenticationFailed('Invalid or expired token.')
         access_token = oauth_request.access_token
-        if not access_token.user.is_active:
+        if access_token.user is None or not access_token.user.is_active:
             raise AuthenticationFailed('Invalid or expired token.')
         application = access_token.application
         first_party = application is not None and application.client_id in FIRST_PARTY_CLIENT_IDS

@@ -38,10 +38,13 @@ class CustomOAuth2Validator(OAuth2Validator):
     # being refreshed, as soon as an account is deactivated.
 
     def validate_bearer_token(self, token, scopes, request):
-        """Reject access tokens whose owner's account is inactive."""
+        """
+        Reject access tokens whose owner's account is inactive, and tokens
+        that have no owner (such as client credentials tokens).
+        """
         if not super().validate_bearer_token(token, scopes, request):
             return False
-        if not request.user.is_active:
+        if request.user is None or not request.user.is_active:
             request.user = None
             request.access_token = None
             return False

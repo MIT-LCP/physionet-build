@@ -183,7 +183,8 @@ class ProjectAccessStatus(APIView):
         - Rate limited: 100 requests/hour for authenticated users
         - Rate limited: 20 requests/hour for anonymous users
     """
-    authentication_classes = [BasicAuthentication, AccountStatusTokenAuthentication, SessionOnlyAuthentication]
+    # The first class sets the WWW-Authenticate header of 401 responses.
+    authentication_classes = [AccountStatusTokenAuthentication, BasicAuthentication, SessionOnlyAuthentication]
     throttle_classes = [StandardRateThrottle, StandardAnonRateThrottle]
 
     def get(self, request, project_slug, version):
