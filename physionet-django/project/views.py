@@ -23,6 +23,7 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from physionet.forms import set_saved_fields_cookie
 from physionet.middleware.maintenance import ServiceUnavailable
+from physionet.settings.base import StorageTypes
 from physionet.storage import generate_signed_url_helper
 from physionet.utility import paginate, serve_file
 from challenge.utility import published_challenge_context
@@ -3300,6 +3301,10 @@ def generate_signed_url(request, project_slug):
     """
     API endpoint to generate a signed URL to access project files on GCS.
     """
+    # Signed URLs are only used for uploads when project files are stored on GCS
+    if settings.STORAGE_TYPE != StorageTypes.GCP:
+        return JsonResponse({'detail': 'Uploads to cloud storage are not enabled.'}, status=404)
+
     filename = request.POST.get('filename')
     size = request.POST.get('size')
 
