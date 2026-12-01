@@ -1,5 +1,5 @@
+from django.db import transaction
 from rest_framework import serializers
-import jsonschema
 from annotation.models import (
     Annotation,
     AnnotationCollection,
@@ -10,8 +10,13 @@ from annotation.models import (
     TextSpanLocation,
     AllowedLocationType,
 )
+from annotation.schemas import (
+    InvalidLabels,
+    InvalidLabelSchema,
+    check_label_schema,
+    check_labels,
+)
 from project.models import PublishedProject
-import uuid
 
 
 class AnnotationCollectionSerializer(serializers.ModelSerializer):
@@ -50,29 +55,47 @@ class AnnotationTypeSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["created_datetime"]
 
+    def validate_label_schema(self, value):
+        try:
+            check_label_schema(value)
+        except InvalidLabelSchema as e:
+            raise serializers.ValidationError(str(e)) from e
+        return value
+
 
 class BaseLocationSerializer(serializers.ModelSerializer):
     class Meta:
         model = BaseLocation
         fields = "__all__"
+        read_only_fields = ["created_by", "created_datetime"]
 
 
 class TimeseriesIntervalLocationSerializer(serializers.ModelSerializer):
     class Meta:
         model = TimeseriesIntervalLocation
         fields = "__all__"
+        read_only_fields = ["created_by", "created_datetime"]
 
 
 class ImageBBoxLocationSerializer(serializers.ModelSerializer):
     class Meta:
         model = ImageBBoxLocation
         fields = "__all__"
+        read_only_fields = ["created_by", "created_datetime"]
 
 
 class TextSpanLocationSerializer(serializers.ModelSerializer):
     class Meta:
         model = TextSpanLocation
         fields = "__all__"
+        read_only_fields = ["created_by", "created_datetime"]
+
+
+LOCATION_SERIALIZERS = {
+    AllowedLocationType.TIMESERIES_INTERVAL.value: TimeseriesIntervalLocationSerializer,
+    AllowedLocationType.IMAGE_BBOX.value: ImageBBoxLocationSerializer,
+    AllowedLocationType.TEXT_SPAN.value: TextSpanLocationSerializer,
+}
 
 
 class AnnotationSerializer(serializers.ModelSerializer):
@@ -121,52 +144,35 @@ class AnnotationSerializer(serializers.ModelSerializer):
         return data
 
     def create(self, validated_data):
-        request = self.context.get("request")
-        if "location" in validated_data:
-            location_data = validated_data.pop("location")
-            if "id" not in location_data:
-                location_data["id"] = uuid.uuid4()
-                if request.user and request.user.is_authenticated:
-                    location_data["created_by"] = request.user
-            location_obj = None
-            if (
-                location_data["location_type"]
-                == AllowedLocationType.TIMESERIES_INTERVAL.value
-            ):
-                location_obj = TimeseriesIntervalLocation.objects.create(
-                    **location_data
-                )
-            elif location_data["location_type"] == AllowedLocationType.IMAGE_BBOX.value:
-                location_obj = ImageBBoxLocation.objects.create(**location_data)
-            elif location_data["location_type"] == AllowedLocationType.TEXT_SPAN.value:
-                location_obj = TextSpanLocation.objects.create(**location_data)
-            validated_data["location"] = location_obj
-        if request and request.user and request.user.is_authenticated:
-            validated_data["created_by"] = request.user
-        return super().create(validated_data)
+        user = self.context["request"].user
+        location_data = validated_data.pop("location")
+        location_model = LOCATION_SERIALIZERS[location_data["location_type"]].Meta.model
+        with transaction.atomic():
+            location = location_model.objects.create(**location_data, created_by=user)
+            return super().create(
+                {**validated_data, "location": location, "created_by": user}
+            )
+
+    def validate_location(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("The location must be a JSON object.")
+        return value
 
     def validate(self, data):
-        annotation_type = self.initial_data.get("annotation_type")
-        labels = self.initial_data.get("labels")
+        annotation_type = data["annotation_type"]
         try:
-            annotation_type_obj = AnnotationType.objects.get(slug=annotation_type)
-        except AnnotationType.DoesNotExist:
-            raise serializers.ValidationError("Annotation type does not exist")
-        if annotation_type:
-            schema = annotation_type_obj.label_schema
-            try:
-                jsonschema.validate(labels, schema)
-            except jsonschema.exceptions.ValidationError as e:
-                raise serializers.ValidationError(e.message) from e
-        # validate location type
-        location_data = self.initial_data.get("location", {})
-        if (
-            location_data.get("location_type")
-            != annotation_type_obj.allowed_location_type
-        ):
+            check_labels(data.get("labels"), annotation_type.label_schema)
+        except (InvalidLabels, InvalidLabelSchema) as e:
+            raise serializers.ValidationError(str(e)) from e
+
+        location_type = data["location"].get("location_type")
+        if location_type != annotation_type.allowed_location_type:
             raise serializers.ValidationError(
-                f"Location type must be '{annotation_type_obj.allowed_location_type} \
-                    for annotation type '{annotation_type}' but got \
-                        '{location_data.get('location_type')}'"
+                f"Location type must be '{annotation_type.allowed_location_type}' "
+                f"for annotation type '{annotation_type.slug}' but got '{location_type}'"
             )
+        location = LOCATION_SERIALIZERS[location_type](data=data["location"])
+        if not location.is_valid():
+            raise serializers.ValidationError({"location": location.errors})
+        data["location"] = location.validated_data
         return data

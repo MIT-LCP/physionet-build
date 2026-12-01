@@ -45,7 +45,7 @@ dependencies = [
     "django-oauth-toolkit>=3.4.1,<4",
     "django-cors-headers>=4.9.0,<5",
     "pyjwt>=2.15.0,<3",
-    "jsonschema>=4.0.0,<5",
+    "jsonschema>=4.18.0,<5",
 ]
 
 [dependency-groups]
