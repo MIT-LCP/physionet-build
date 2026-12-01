@@ -92,6 +92,7 @@
     </div>
   </form>
 
+  {% if storage_type == "GCP" %}
   <script>
     $(document).ready(() => {
       const dropzoneObj = {
@@ -132,6 +133,7 @@
         $("#myDropzone").dropzone(dropzoneObj);
     });
 </script>
+  {% endif %}
 
 </div>
   <script>

@@ -2622,11 +2622,21 @@ class TestGenerateSignedUrl(TestMixin):
     @override_settings(STORAGE_TYPE=StorageTypes.LOCAL)
     @mock.patch('project.views.generate_signed_url_helper')
     def test_not_available_without_cloud_storage(self, signed_url_mock):
+        signed_url_mock.return_value = 'https://example.com'
         self.client.login(**self.user_credentials)
         response = self.client.post(self.url, self.valid_data, format='json')
 
         signed_url_mock.assert_not_called()
         self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
+
+    @override_settings(STORAGE_TYPE=StorageTypes.LOCAL)
+    def test_files_page_has_no_upload_script_without_cloud_storage(self):
+        self.client.login(**self.user_credentials)
+        project = ActiveProject.objects.get(title='MIT-BIH Arrhythmia Database')
+        response = self.client.get(reverse('project_files', args=(project.slug,)))
+
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertNotContains(response, self.url)
 
     @mock.patch('project.views.generate_signed_url_helper')
     def test_unauthorized_access(self, signed_url_mock):
