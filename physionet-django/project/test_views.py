@@ -22,6 +22,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from oauth2_provider.models import AccessToken, Application
+from physionet.settings.base import StorageTypes
 from project.cloud.s3 import PROJECT_ZIP_FILE, public_s3_download_url
 from project.models import (
     AccessLog,
@@ -2522,6 +2523,7 @@ class TestDataAccessRequestsInbox(TestMixin):
         self.assertNotContains(self.client.get(reverse('project_home')), self.url)
 
 
+@override_settings(STORAGE_TYPE=StorageTypes.GCP)
 class TestGenerateSignedUrl(TestMixin):
     @classmethod
     def setUpTestData(cls):
@@ -2604,8 +2606,10 @@ class TestGenerateSignedUrl(TestMixin):
 
             self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
 
+    # With STORAGE_TYPE overridden to GCP, the storage quota would be read from GCS
+    @mock.patch.object(ActiveProject, 'storage_used', return_value=0)
     @mock.patch('project.views.generate_signed_url_helper')
-    def test_valid_size_and_filename(self, signed_url_mock):
+    def test_valid_size_and_filename(self, signed_url_mock, storage_used_mock):
         signed_url_mock.return_value = 'https://example.com'
 
         self.client.login(**self.user_credentials)
@@ -2614,6 +2618,15 @@ class TestGenerateSignedUrl(TestMixin):
         signed_url_mock.assert_called_once()
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertEqual(json.loads(response.content).get('url'), 'https://example.com')
+
+    @override_settings(STORAGE_TYPE=StorageTypes.LOCAL)
+    @mock.patch('project.views.generate_signed_url_helper')
+    def test_not_available_without_cloud_storage(self, signed_url_mock):
+        self.client.login(**self.user_credentials)
+        response = self.client.post(self.url, self.valid_data, format='json')
+
+        signed_url_mock.assert_not_called()
+        self.assertEqual(response.status_code, HTTPStatus.NOT_FOUND)
 
     @mock.patch('project.views.generate_signed_url_helper')
     def test_unauthorized_access(self, signed_url_mock):
