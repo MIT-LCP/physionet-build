@@ -40,6 +40,9 @@ class AnnotationTypeCreateAPIView(generics.CreateAPIView):
 class AnnotationCreateAPIView(generics.CreateAPIView):
     """
     POST: Create an Annotation, return back the create Annotation ID
+
+    Collections are shared, so users can add annotations to collections
+    created by others. Each annotation records its contributor.
     """
 
     authentication_classes = [PersonalAccessTokenAuthentication, OAuth2Authentication]

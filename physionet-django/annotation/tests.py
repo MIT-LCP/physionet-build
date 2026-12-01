@@ -2,7 +2,7 @@ from django.utils import timezone
 from datetime import timedelta
 
 from project.models import PublishedProject, AccessPolicy, ProjectType, CoreProject
-from annotation.models import AnnotationCollection, AnnotationType
+from annotation.models import Annotation, AnnotationCollection, AnnotationType, BaseLocation
 from user.models import User
 
 from django.test import TestCase
@@ -346,3 +346,161 @@ class AnnotationAPITests(BaseTest):
         self.auth_header = self._create_authorization_header(self.access_token.token)
         response = self._create_annotation(data=timeseries_interval_annotation_data)
         self.assertEqual(response.status_code, 400)
+
+
+class AnnotationValidationTests(BaseTest):
+    """
+    Tests for the validation of label schemas, labels and locations.
+    """
+
+    LABEL_SCHEMA = {
+        "type": "object",
+        "properties": {"label": {"type": "string"}},
+        "required": ["label"],
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.other_user = User.objects.create_user(
+            username="collection_owner",
+            email="collection_owner@example.com",
+            password="123456",
+            is_active=True,
+        )
+        self.collection = AnnotationCollection.objects.create(
+            slug="shared-collection", name="Shared", created_by=self.other_user
+        )
+        token = AccessToken.objects.create(
+            user=self.user,
+            scope="annotations:types:write annotations:annotations:write",
+            expires=timezone.now() + timedelta(seconds=300),
+            token="secret-access-token-key",
+            application=self.application,
+        )
+        self.auth_header = self._create_authorization_header(token.token)
+
+    def create_type(self, label_schema):
+        return self.client.post(
+            reverse("annotation:annotation-type-create"),
+            data={"slug": "new-type", "name": "New type", "label_schema": label_schema},
+            format="json",
+            HTTP_AUTHORIZATION=self.auth_header,
+        )
+
+    def annotate(self, label_schema=None, location=None, **kwargs):
+        annotation_type = AnnotationType.objects.create(
+            slug=f"type-{AnnotationType.objects.count()}",
+            name="Type",
+            label_schema=self.LABEL_SCHEMA if label_schema is None else label_schema,
+            allowed_location_type="timeseries_interval",
+        )
+        if location is None:
+            location = {"location_type": "timeseries_interval", "start": 1, "end": 2}
+        return self._create_annotation({
+            "annotation_type": annotation_type.slug,
+            "project": self.project.slug,
+            "file_path": "record.dat",
+            "labels": {"label": "N"},
+            "location": location,
+            **kwargs,
+        })
+
+    def test_self_contained_label_schemas_are_accepted(self):
+        schemas = {
+            "definition": {
+                "$ref": "#/$defs/labels", "$defs": {"labels": self.LABEL_SCHEMA},
+            },
+            "embedded": {
+                "$ref": "labels", "$id": "https://example.com/root",
+                "$defs": {"labels": {"$id": "labels", **self.LABEL_SCHEMA}},
+            },
+            "draft 7": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "$ref": "#/definitions/labels",
+                "definitions": {"labels": self.LABEL_SCHEMA},
+            },
+            "meta-schema": {"$ref": "https://json-schema.org/draft/2020-12/schema"},
+            "reference as data": {"properties": {"x": {"const": {"$ref": "other.json"}}}},
+            "any labels": True,
+        }
+        for name, schema in schemas.items():
+            with self.subTest(name):
+                response = self.create_type(schema)
+                self.assertEqual(response.status_code, 201, response.content)
+                AnnotationType.objects.all().delete()
+                response = self.annotate(schema)
+                self.assertEqual(response.status_code, 201, response.content)
+                Annotation.objects.all().delete()
+                AnnotationType.objects.all().delete()
+
+    def test_unusable_label_schemas_are_rejected(self):
+        """Both for new types and for types that are already stored."""
+        schemas = {
+            "invalid type": {"type": "nonsense"},
+            "invalid pattern": {"properties": {"label": {"pattern": "["}}},
+            "not a schema": ["label"],
+            "number": 1,
+            "invalid $schema": {"$schema": ["draft"]},
+            "external reference": {"$ref": "https://example.com/labels.json"},
+            "nested external reference": {
+                "properties": {"label": {"$ref": "https://example.com/label.json"}},
+            },
+            "missing definition": {"$ref": "#/$defs/missing"},
+        }
+        for name, schema in schemas.items():
+            with self.subTest(name):
+                response = self.create_type(schema)
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn("label_schema", response.json())
+                response = self.annotate(schema)
+                self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(Annotation.objects.exists())
+
+    def test_recursive_label_schema_is_rejected_when_used(self):
+        self.assertEqual(self.annotate({"$ref": "#"}).status_code, 400)
+
+    def test_labels_must_match_the_schema(self):
+        response = self.annotate(labels={"label": 1})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json(), {"non_field_errors": ["1 is not of type 'string'"]}
+        )
+
+    def test_invalid_locations_are_rejected(self):
+        valid = {"location_type": "timeseries_interval", "start": 1, "end": 2}
+        locations = {
+            "missing field": {"location_type": "timeseries_interval", "start": 1},
+            "wrong value": {**valid, "end": "later"},
+            "wrong type": {"location_type": "text_span", "begin": 1, "end": 2},
+            "unhashable type": {**valid, "location_type": []},
+            "not an object": [1, 2],
+        }
+        for name, location in locations.items():
+            with self.subTest(name):
+                response = self.annotate(location=location)
+                self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(BaseLocation.objects.exists())
+
+    def test_read_only_location_fields_are_set_by_the_server(self):
+        location_id = "11111111-1111-4111-8111-111111111111"
+        response = self.annotate(location={
+            "location_type": "timeseries_interval", "start": 1, "end": 2,
+            "id": location_id,
+            "created_by": self.other_user.id,
+            "created_by_id": self.other_user.id,
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        location = Annotation.objects.get().location
+        self.assertNotEqual(str(location.id), location_id)
+        self.assertEqual(location.created_by, self.user)
+        self.assertEqual(response.json()["location"]["created_by"], self.user.id)
+
+    def test_default_coord_system(self):
+        response = self.annotate()
+        self.assertEqual(response.json()["location"]["coord_system"], "samples")
+
+    def test_users_can_contribute_to_shared_collections(self):
+        self.assertEqual(self.annotate().status_code, 201)
+        annotation = Annotation.objects.get()
+        self.assertEqual(annotation.collection.created_by, self.other_user)
+        self.assertEqual(annotation.created_by, self.user)

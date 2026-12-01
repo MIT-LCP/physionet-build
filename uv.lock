@@ -1424,7 +1424,7 @@ requires-dist = [
     { name = "google-cloud-storage", specifier = ">=3.0,<4" },
     { name = "hdn-research-environment", specifier = "==3.2.26" },
     { name = "html2text", specifier = ">=2018.1.9,<2019" },
-    { name = "jsonschema", specifier = ">=4.0.0,<5" },
+    { name = "jsonschema", specifier = ">=4.18.0,<5" },
     { name = "oauthlib", specifier = ">=3.2.2,<5.0.0" },
     { name = "packaging", specifier = ">=25.0,<26" },
     { name = "pdfminer-six", specifier = ">=20251107,<20251108" },
