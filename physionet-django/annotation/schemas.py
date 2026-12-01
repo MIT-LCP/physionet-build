@@ -3,6 +3,8 @@ Validation of annotation labels against the JSON Schema of their type.
 
 Schemas are self-contained: a reference ("$ref") can point to another part
 of the same schema or to a standard JSON Schema meta-schema.
+Regular-expression constraints are disallowed because label values are
+untrusted and Python's regex engine has no match timeout.
 """
 
 import re
@@ -36,8 +38,38 @@ def _get_validator(schema):
         raise InvalidLabelSchema(f"Invalid label schema: {e.message}") from e
     except (AttributeError, TypeError, ValueError, RecursionError) as e:
         raise InvalidLabelSchema("Invalid label schema.") from e
+    try:
+        dialect = validator_class.ID_OF(validator_class.META_SCHEMA)
+        resource = specification_with(dialect).create_resource(schema)
+        _reject_regex_constraints(resource)
+    except (
+        CannotDetermineSpecification,
+        UnknownDialect,
+        AttributeError,
+        TypeError,
+        ValueError,
+        RecursionError,
+    ) as e:
+        raise InvalidLabelSchema("Invalid label schema.") from e
     # An explicit registry limits references to the schema and meta-schemas
     return validator_class(schema, registry=Registry())
+
+
+def _reject_regex_constraints(resource):
+    """Reject schema keywords that execute user-supplied regular expressions."""
+    schema = resource.contents
+    if isinstance(schema, dict):
+        for keyword in ("pattern", "patternProperties"):
+            if keyword in schema:
+                raise InvalidLabelSchema(
+                    f"{keyword} is not supported in annotation label schemas."
+                )
+        if schema.get("format") == "regex":
+            raise InvalidLabelSchema(
+                "format: regex is not supported in annotation label schemas."
+            )
+    for subresource in resource.subresources():
+        _reject_regex_constraints(subresource)
 
 
 def _check_references(resource, resolver):
