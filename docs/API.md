@@ -32,21 +32,22 @@ Most project endpoints work **without authentication**. Authenticating raises yo
 | None (anonymous) | — | List, search, versions, detail, access status |
 | HTTP Basic | `curl -u USERNAME https://physionet.org/api/v1/...` (prompts for your PhysioNet password) | All project endpoints |
 | Session | Being logged in to physionet.org in the same browser | All project endpoints |
-| Personal access token | `Authorization: Bearer pnpat_...` header. Create tokens at [Settings → Tokens](https://physionet.org/settings/tokens/). | `sha256sums` (with the `data:download` scope) |
-| OAuth 2.0 access token | `Authorization: Bearer ...` header, issued to a registered OAuth application | Search and versions (rate limit only), `sha256sums` (with `data:download`) |
+| Personal access token | `Authorization: Bearer pnpat_...` header. Create tokens at [Settings → Tokens](https://physionet.org/settings/tokens/). | Access status (any scope), `sha256sums` (with the `data:download` scope) |
+| OAuth 2.0 access token | `Authorization: Bearer ...` header, issued to a registered OAuth application | Search and versions (rate limit only), access status (tokens issued to PhysioNet's own applications, such as the Python package, or with the `credentialing:read` scope), `sha256sums` (with `data:download`) |
 
 Notes:
 - Always use HTTPS. The `sha256sums` endpoint rejects tokens sent over plain HTTP.
-- The access status endpoint does **not** accept tokens, because its response reveals credentialing and training status. Use Basic or session authentication.
+- The access status endpoint accepts personal access tokens and the OAuth tokens listed above. Because its response reveals credentialing and training status, other valid OAuth tokens are treated as anonymous.
 
 ### Invalid credentials
 
-Invalid credentials don't always return `401`, and an invalid or expired token is often answered as **anonymous**, so a request can look like it worked when the token is no longer valid. With Basic authentication, the access endpoint's `authenticated` field shows whether you were signed in.
+Invalid credentials don't always return `401`, and an invalid or expired token is often answered as **anonymous**, so a request can look like it worked when the token is no longer valid. The access endpoint's `authenticated` field shows whether you were signed in. It's also `false` for a valid OAuth token without `credentialing:read`, which that endpoint treats as anonymous.
 
 | Endpoint | Wrong Basic password | Invalid bearer token |
 |---|---|---|
 | List, detail | `403` | `200` (anonymous) |
-| Search, versions, access status | `401` | `200` (anonymous) |
+| Search, versions | `401` | `200` (anonymous) |
+| Access status | `401` | `401` |
 | `sha256sums` | `401` | `401` |
 
 ## Rate limits
@@ -221,7 +222,7 @@ This endpoint is informational: it does not grant access, and each file request 
 |---|---|---|
 | `slug`, `version` | string | Project and resolved version |
 | `access_policy` | string | Access policy |
-| `authenticated` | boolean | Whether the request was authenticated |
+| `authenticated` | boolean | Whether the request was authenticated. `false` for anonymous requests, and for valid OAuth tokens that the endpoint treats as anonymous. |
 | `can_download` | boolean | Whether the requester can download the files now |
 | `status` | string | `ready`, `sign_in_required`, `action_required` or `unavailable` |
 | `reason` | string or null | When `unavailable`: `deprecated_files`, `embargoed`, `downloads_disabled`, `region_blocked` or `other` |
@@ -255,7 +256,13 @@ curl https://physionet.org/api/v1/projects/mimiciv/versions/latest/access/
 }
 ```
 
-To see your own status, authenticate with Basic authentication:
+To see your own status, authenticate with a personal access token. Tokens can be limited to a scope and revoked, so they're better than a password in scripts:
+
+```
+curl -H "Authorization: Bearer pnpat_..." https://physionet.org/api/v1/projects/mimiciv/versions/latest/access/
+```
+
+Interactively, Basic authentication also works:
 
 ```
 curl -u USERNAME https://physionet.org/api/v1/projects/mimiciv/versions/latest/access/
