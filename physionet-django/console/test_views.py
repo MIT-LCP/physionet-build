@@ -566,6 +566,7 @@ class TestState(TestMixin):
 
         # Remove author and try to reassign again
         temp_author.delete()
+        mail.outbox.clear()
         self.client.login(username=editor1.username, password='Tester11!')
         self.client.post(
             reverse('submission_info', args=(project.slug,)),
@@ -576,6 +577,62 @@ class TestState(TestMixin):
         )
         project.refresh_from_db()
         self.assertEqual(project.editor, editor2)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(mail.outbox[0].to, [editor2.email])
+        self.assertIn(
+            'assigned you the role of handling editor',
+            ' '.join(mail.outbox[0].body.split()),
+        )
+        self.assertEqual(mail.outbox[1].to, [editor1.email])
+        self.assertIn(
+            'reassigned this project to another handling editor',
+            ' '.join(mail.outbox[1].body.split()),
+        )
+
+    def test_managing_editor_can_reassign_another_editors_project(self):
+        project = ActiveProject.objects.get(title='MIT-BIH Arrhythmia Database')
+        previous_editor = User.objects.get(username='admin')
+        new_editor = User.objects.get(username='cindyehlert')
+        managing_editor = User.objects.get(username='amitupreti')
+        managing_editor.groups.add(Group.objects.get(name='Managing Editor'))
+        project.editor = previous_editor
+        project.save()
+
+        self.client.login(username=managing_editor.username, password='Tester11!')
+        url = reverse('submission_info', args=(project.slug,))
+        response = self.client.get(url)
+        self.assertContains(response, 'id="reassign-tab"')
+
+        mail.outbox.clear()
+        self.client.post(url, data={
+            'reassign_editor': '',
+            'editor': new_editor.id,
+        })
+        project.refresh_from_db()
+        self.assertEqual(project.editor, new_editor)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(mail.outbox[0].to, [new_editor.email])
+        self.assertEqual(mail.outbox[1].to, [previous_editor.email])
+
+    def test_managing_editor_cannot_reassign_unassigned_project(self):
+        project = ActiveProject.objects.get(title='MIT-BIH Arrhythmia Database')
+        new_editor = User.objects.get(username='cindyehlert')
+        managing_editor = User.objects.get(username='amitupreti')
+        managing_editor.groups.add(Group.objects.get(name='Managing Editor'))
+        project.editor = None
+        project.save()
+
+        self.client.login(username=managing_editor.username, password='Tester11!')
+        url = reverse('submission_info', args=(project.slug,))
+        response = self.client.get(url)
+        self.assertNotContains(response, 'id="reassign-tab"')
+
+        self.client.post(url, data={
+            'reassign_editor': '',
+            'editor': new_editor.id,
+        })
+        project.refresh_from_db()
+        self.assertIsNone(project.editor)
 
     def test_edit_reject(self):
         """

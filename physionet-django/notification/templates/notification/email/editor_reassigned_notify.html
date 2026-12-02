@@ -1,0 +1,11 @@
+{% load i18n %}{% autoescape off %}{% filter wordwrap:70 %}
+{{ project_info }}
+
+Dear {{ editor }},
+
+{{ user }} has reassigned this project to another handling editor.
+
+{{ signature }}
+
+{{ footer }}
+{% endfilter %}{% endautoescape %}

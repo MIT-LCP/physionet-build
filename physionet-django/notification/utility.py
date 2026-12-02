@@ -384,9 +384,9 @@ def assign_editor_notify(project):
         )
 
 
-def editor_notify_new_project(project, assigner, reassigned=False):
+def editor_notify_new_project(project, assigner):
     """
-    Notify authors when an editor is assigned
+    Notify an editor when they are assigned a project.
     """
     subject = 'Assigned new project to review as editor ({0})'.format(
         project.title)
@@ -401,12 +401,27 @@ def editor_notify_new_project(project, assigner, reassigned=False):
             'footer': email_footer(),
             'SITE_NAME': settings.SITE_NAME,
         })
-    if reassigned:
-        send_mail(subject, body, settings.DEFAULT_FROM_EMAIL,
-                  [project.editor.email, assigner.email], fail_silently=False)
-    else:
-        send_mail(subject, body, settings.DEFAULT_FROM_EMAIL,
-                  [project.editor.email], fail_silently=False)
+    send_mail(subject, body, settings.DEFAULT_FROM_EMAIL,
+              [project.editor.email], fail_silently=False)
+
+
+def editor_reassigned_notify(project, assigner, previous_editor):
+    """Notify both editors when a project is reassigned."""
+    editor_notify_new_project(project, assigner)
+
+    subject = 'Project reassigned to another editor ({0})'.format(project.title)
+    body = loader.render_to_string(
+        'notification/email/editor_reassigned_notify.html', {
+            'project': project,
+            'editor': previous_editor.get_full_name(),
+            'signature': settings.EMAIL_SIGNATURE,
+            'user': assigner.get_full_name(),
+            'project_info': email_project_info(project),
+            'footer': email_footer(),
+            'SITE_NAME': settings.SITE_NAME,
+        })
+    send_mail(subject, body, settings.DEFAULT_FROM_EMAIL,
+              [previous_editor.email], fail_silently=False)
 
 
 def edit_decision_notify(request, project, edit_log, reminder=False):
