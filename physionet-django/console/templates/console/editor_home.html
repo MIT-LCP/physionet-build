@@ -10,6 +10,16 @@
   <p class="lead">Welcome to your editor home.</p>
 </div>
 
+{% if reviewer_access_requests %}
+<div class="alert alert-warning" role="alert" id="reviewer-access-requests">
+  <ul class="mb-0">
+    {% for access_request in reviewer_access_requests %}
+    <li>Reviewer access requested: <a href="{% url 'submission_info' access_request.project.slug %}">{{ access_request.project }}</a></li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 {# Awaiting reviewer assignment #}
 <div class="card mb-3">
   <div class="card-header">

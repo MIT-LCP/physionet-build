@@ -313,6 +313,12 @@ def editor_home(request):
     projects = ActiveProject.objects.filter(editor=request.user).order_by(
         'submission_datetime')
 
+    reviewer_access_requests = ReviewerAccessRequest.objects.filter(is_active=True)
+    if not request.user.has_perm('project.can_assign_editor'):
+        reviewer_access_requests = reviewer_access_requests.filter(project__editor=request.user)
+    reviewer_access_requests = reviewer_access_requests.select_related(
+        'project').order_by('request_datetime')
+
     # Awaiting reviewer assignment (exclude on hold)
     reviewer_assignment_projects = projects.filter(
         submission_status=SubmissionStatus.NEEDS_REVIEWER_ASSIGNMENT,
@@ -350,7 +356,8 @@ def editor_home(request):
         except (ValueError, ActiveProject.DoesNotExist):
             pass
     return render(request, 'console/editor_home.html',
-                  {'reviewer_assignment_projects': reviewer_assignment_projects,
+                  {'reviewer_access_requests': reviewer_access_requests,
+                   'reviewer_assignment_projects': reviewer_assignment_projects,
                    'external_review_projects': external_review_projects,
                    'decision_projects': decision_projects,
                    'revision_projects': revision_projects,
