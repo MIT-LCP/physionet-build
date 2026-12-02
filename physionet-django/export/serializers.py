@@ -108,6 +108,8 @@ class PublishedProjectSerializer(ProjectFieldsMixin, serializers.ModelSerializer
     access_policy = serializers.SerializerMethodField()
     topics = serializers.SerializerMethodField()
     source_url = serializers.SerializerMethodField()
+    citation = serializers.SerializerMethodField()
+    publication = serializers.SerializerMethodField()
 
     class Meta:
         model = PublishedProject
@@ -130,6 +132,8 @@ class PublishedProjectSerializer(ProjectFieldsMixin, serializers.ModelSerializer
             'access_policy',
             'topics',
             'source_url',
+            'citation',
+            'publication',
         )
 
     def get_publish_date(self, obj):
@@ -140,6 +144,24 @@ class PublishedProjectSerializer(ProjectFieldsMixin, serializers.ModelSerializer
 
     def get_version_doi(self, obj):
         return obj.doi
+
+    def get_citation(self, obj):
+        """The APA citation shown on the project page, or '' when the page shows none."""
+        # citation_text needs at least one author
+        if not obj.display_publications or not obj.authors.all():
+            return ''
+        return obj.citation_text('APA')
+
+    def get_publication(self, obj):
+        """The original publication shown on the project page, as {'citation', 'url'}, or None."""
+        if not obj.display_publications:
+            return None
+        # The page shows the first publication. Choose it in Python so prefetched
+        # publications aren't queried again.
+        publication = min(obj.publications.all(), key=lambda item: item.pk, default=None)
+        if publication is None:
+            return None
+        return {'citation': publication.citation, 'url': publication.url}
 
 
 class ProjectVersionsSerializer(serializers.ModelSerializer):
