@@ -17,6 +17,7 @@ from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
+from django.template.loader import render_to_string
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -2637,6 +2638,16 @@ class TestGenerateSignedUrl(TestMixin):
 
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertNotContains(response, self.url)
+
+    def test_files_panel_includes_upload_script_only_with_cloud_storage(self):
+        project = ActiveProject(slug='example')
+        url = reverse('generate_signed_url', kwargs={'project_slug': project.slug})
+        context = {'project': project, 'subdir': ''}
+
+        html = render_to_string('project/edit_files_panel.html', {**context, 'storage_type': StorageTypes.GCP})
+        self.assertIn(url, html)
+        html = render_to_string('project/edit_files_panel.html', {**context, 'storage_type': StorageTypes.LOCAL})
+        self.assertNotIn(url, html)
 
     @mock.patch('project.views.generate_signed_url_helper')
     def test_unauthorized_access(self, signed_url_mock):
