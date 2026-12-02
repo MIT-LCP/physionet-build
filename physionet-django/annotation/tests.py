@@ -421,6 +421,9 @@ class AnnotationValidationTests(BaseTest):
             },
             "meta-schema": {"$ref": "https://json-schema.org/draft/2020-12/schema"},
             "reference as data": {"properties": {"x": {"const": {"$ref": "other.json"}}}},
+            "regex as data": {
+                "properties": {"x": {"const": {"pattern": "^(a+)+$"}}},
+            },
             "any labels": True,
         }
         for name, schema in schemas.items():
@@ -458,6 +461,30 @@ class AnnotationValidationTests(BaseTest):
 
     def test_recursive_label_schema_is_rejected_when_used(self):
         self.assertEqual(self.annotate({"$ref": "#"}).status_code, 400)
+
+    def test_regex_constraints_are_rejected_for_new_and_stored_types(self):
+        """Do not execute regexes supplied in an annotation label schema."""
+        regex = "^(a+)+$"
+        schemas = {
+            "root pattern": {"pattern": regex},
+            "nested pattern": {"properties": {"label": {"pattern": regex}}},
+            "property names": {"patternProperties": {regex: {"type": "string"}}},
+            "definition": {"$defs": {"danger": {"pattern": regex}}},
+            "conditional": {"if": {"properties": {"label": {"pattern": regex}}}},
+            "regex format": {"properties": {"label": {"format": "regex"}}},
+            "draft 7": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "definitions": {"danger": {"pattern": regex}},
+            },
+        }
+        for name, schema in schemas.items():
+            with self.subTest(name):
+                response = self.create_type(schema)
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn("label_schema", response.json())
+                response = self.annotate(schema, labels={"label": "a" * 25 + "!"})
+                self.assertEqual(response.status_code, 400, response.content)
+        self.assertFalse(Annotation.objects.exists())
 
     def test_labels_must_match_the_schema(self):
         response = self.annotate(labels={"label": 1})
