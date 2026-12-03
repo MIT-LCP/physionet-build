@@ -101,6 +101,29 @@ class CredentialReferenceAccountTests(TestCase):
         self.application.save()
         self.assertNotContains(self.client.get(reverse('notification_list')), self.url)
 
+    def test_applicant_does_not_see_own_request_on_notifications_page(self):
+        self.application.reference_email = self.applicant.email
+        self.application.reference_contact_datetime = timezone.now()
+        self.application.save()
+        self.assertTrue(self.applicant.get_primary_email().is_verified)
+        self.client.force_login(self.applicant)
+
+        response = self.client.get(reverse('notification_list'))
+
+        self.assertEqual(list(response.context['reference_requests']), [])
+        self.assertNotContains(response, 'Reference requests awaiting your response')
+
+    def test_notifications_skip_requests_without_a_verification_token(self):
+        self.application.reference_contact_datetime = timezone.now()
+        self.application.reference_verification_token = None
+        self.application.save()
+        self.client.force_login(self.reference)
+
+        response = self.client.get(reverse('notification_list'))
+
+        self.assertEqual(list(response.context['reference_requests']), [])
+        self.assertNotContains(response, self.old_url)
+
     def test_staff_user_page_lists_reference_applications_and_email_status(self):
         older_application = CredentialApplication.objects.create(
             user=self.applicant, slug='older-ref-request',

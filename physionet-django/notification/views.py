@@ -4,7 +4,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.db.models import Min, Max
+from django.db.models import Max, Min, Q
 from django.views.decorators.http import require_POST
 
 from notification.models import News, Notification
@@ -84,7 +84,13 @@ def notification_list(request):
         reference_contact_datetime__isnull=False,
         reference_response_datetime__isnull=True,
         status=CredentialApplication.Status.PENDING,
-    ).exclude(user=request.user).order_by('-reference_contact_datetime')
+    ).exclude(
+        user=request.user
+    ).exclude(
+        # Every pending application has had a token since 2023; links without
+        # one use the old route, which is due to be removed.
+        Q(reference_verification_token__isnull=True) | Q(reference_verification_token='')
+    ).order_by('-reference_contact_datetime')
     paginator = Paginator(notifications, 25)
     page_number = request.GET.get('page')
     page_obj = paginator.get_page(page_number)

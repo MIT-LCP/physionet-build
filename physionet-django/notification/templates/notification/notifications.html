@@ -21,7 +21,7 @@
     <div class="list-group mb-4">
       {% for application in reference_requests %}
         <div class="list-group-item">
-          <a href="{% if application.reference_verification_token %}{% url 'credential_reference_verification' application.slug application.reference_verification_token %}{% else %}{% url 'credential_reference' application.slug %}{% endif %}">
+          <a href="{% url 'credential_reference_verification' application.slug application.reference_verification_token %}">
             Respond to {{ application.user.get_full_name }}'s credentialing reference request
           </a>
           <small class="text-muted d-block">Sent to {{ application.reference_email }} on {{ application.reference_contact_datetime|date:"N j, Y" }}</small>
