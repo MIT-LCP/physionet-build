@@ -37,7 +37,7 @@ class TestUsageTrends(MetricsTestCase):
             ['2020-03', 2, 2, 'Full month'],
         ])
         self.assertEqual(report['charts'][0]['chart']['series'][0]['values'], [1, 0, 2])
-        self.assertEqual(report['charts'][1]['chart']['series'][0]['values'], [2, 0, 2])
+        self.assertEqual(len(report['charts']), 1)
 
     def test_sessions_started_before_range_are_excluded_from_charts_and_summary(self):
         AccessLog.objects.all().delete()
@@ -83,7 +83,8 @@ class TestUsageTrends(MetricsTestCase):
         self.assertContains(page, '<details>\n      <summary>Show monthly table</summary>')
         self.assertNotContains(page, '<details open')
         self.assertContains(page, 'data-metrics-chart="usage-monthly-viewers"')
-        self.assertContains(page, 'data-metrics-chart="usage-monthly-sessions"')
+        self.assertNotContains(page, 'data-metrics-chart="usage-monthly-sessions"')
+        self.assertIn('Sessions started', rows[0])
         invalid = self.client.get(url, {'start_date': 'bad', 'export': 'monthly'})
         self.assertEqual(invalid.status_code, 400)
         self.assertNotIn('Content-Disposition', invalid)
