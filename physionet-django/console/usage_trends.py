@@ -31,18 +31,15 @@ def usage_trends(start_date, end_date):
         viewers, sessions = counts.get(label, (0, 0))
         rows.append([label, viewers, sessions, 'Partial month' if partial else 'Full month'])
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
-    charts = []
-    for index, name, identifier in (
-            (1, 'Unique registered dataset viewers', 'usage-monthly-viewers'),
-            (2, 'Dataset viewing sessions started', 'usage-monthly-sessions')):
-        charts.append({
-            'id': identifier, 'title': name + ' by month',
-            'chart': {'labels': [row[0] for row in rows], 'integer': True, 'legend': False,
-                      'partial': [row[3] == 'Partial month' for row in rows],
-                      'period_unit': 'month', 'partial_through': end_date.isoformat(),
-                      'series': [{'name': name, 'color': '#2563eb' if index == 1 else '#ea580c',
-                                  'values': [row[index] for row in rows]}]},
-        })
+    # Sessions depend on LOG_TIMEDELTA rather than on use, so they stay in the table and CSV only.
+    name = 'Unique registered dataset viewers'
+    charts = [{
+        'id': 'usage-monthly-viewers', 'title': name + ' by month',
+        'chart': {'labels': [row[0] for row in rows], 'integer': True, 'legend': False,
+                  'partial': [row[3] == 'Partial month' for row in rows],
+                  'period_unit': 'month', 'partial_through': end_date.isoformat(),
+                  'series': [{'name': name, 'color': '#2563eb', 'values': [row[1] for row in rows]}]},
+    }]
     return {'headers': ['Period (YYYY-MM)', 'Unique registered viewers', 'Sessions started', 'Period coverage'],
             'rows': rows, 'charts': charts, 'start_date': start_date, 'end_date': end_date,
             'description': (
