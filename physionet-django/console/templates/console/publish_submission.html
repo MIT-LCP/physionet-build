@@ -2,6 +2,7 @@
 
 {% load static %}
 {% load tz %}
+{% load physionet_templatetags %}
 
 {% block title %}Publish Submission{% endblock %}
 
@@ -92,7 +93,28 @@
     {% if publishable %}
       <form action="" method="post" class="form-signin">
         {% csrf_token %}
-        {% include "form_snippet.html" with form=publish_form %}
+        {% for field in publish_form.visible_fields %}
+          <div class="form-group">
+            <label for="{{ field.id_for_label }}" title="{{ field.help_text }}">{{ field.label|safe }}
+            </label> {{ field }}
+            {% if field.name == 'slug' %}
+              <small class="form-text text-muted" id="slug-character-count" aria-live="polite">0/{{ max_slug_length }}</small>
+            {% endif %}
+            {% for error in field.errors %}
+              <div class="alert alert-danger">
+                {{ error|wrap_if_unformatted:"strong" }}
+              </div>
+            {% endfor %}
+          </div>
+        {% endfor %}
+        {% for error in publish_form.non_field_errors %}
+          <div class="alert alert-danger">
+            {{ error|wrap_if_unformatted:"strong" }}
+          </div>
+        {% endfor %}
+        {% for field in publish_form.hidden_fields %}
+          {{ field }}
+        {% endfor %}
         <button class="btn btn-success btn-lg" id="publish_submission_button" name="publish_submission" type="submit">Publish Submission</button>
       </form>
     {% endif %}
@@ -106,8 +128,30 @@
 <script src="{% static 'custom/js/enable-popover.js' %}?v=3"></script>
 <script>
   var slugInput = document.getElementById('id_slug');
+  var slugCharacterCount = document.getElementById('slug-character-count');
+
+  function updateSlugCharacterCount() {
+    slugCharacterCount.textContent = slugInput.value.length + '/{{ max_slug_length }}';
+  }
+
+  function normalizePastedSlug(event) {
+    var pastedText = event.clipboardData.getData('text');
+    var selectionStart = slugInput.selectionStart;
+    var selectionEnd = slugInput.selectionEnd;
+    var availableLength = slugInput.maxLength - (slugInput.value.length - (selectionEnd - selectionStart));
+    var normalizedText = pastedText.trim().toLowerCase().replace(/\s+/g, '-').slice(0, availableLength);
+
+    event.preventDefault();
+    slugInput.value = slugInput.value.slice(0, selectionStart) + normalizedText + slugInput.value.slice(selectionEnd);
+    slugInput.setSelectionRange(selectionStart + normalizedText.length, selectionStart + normalizedText.length);
+    slugInput.dispatchEvent(new Event('input', {bubbles: true}));
+  }
+
   if (slugInput) {
-    slugInput.onkeyup = checkSlug;
+    slugInput.addEventListener('input', checkSlug);
+    slugInput.addEventListener('input', updateSlugCharacterCount);
+    slugInput.addEventListener('paste', normalizePastedSlug);
+    updateSlugCharacterCount();
   }
   var publishDatetimeInput = document.getElementById('id_publish_datetime');
   function updatePublishButton() {
