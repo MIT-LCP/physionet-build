@@ -5384,7 +5384,7 @@ def usage_stats(request):
         return usage_trends_csv(trends[key], f'usage-{key}-monthly-stats.csv')
     if export == 'account-age':
         return _sections_csv([by_key['account_age']], start, end, 'usage-account-age-stats.csv')
-    if export in ('category-period', 'country-period'):
+    if export in ('category-period', 'country-period', 'top_datasets-period', 'versions-period'):
         key = export.removesuffix('-period')
         return _sections_csv([by_key[key]], start, end, f'usage-{key}-period-stats.csv')
     if export == 'csv':
@@ -5408,6 +5408,7 @@ def usage_stats(request):
             section['display_title'] = (
                 'Top 10 dataset versions by unique registered viewers' if key == 'versions'
                 else 'Top 10 datasets by unique registered viewers')
+            _period_bar_chart(section, start, end)
         if key == 'account_age':
             _account_age_pie(section, start, end)
         if key == 'category':

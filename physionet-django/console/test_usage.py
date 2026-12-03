@@ -346,6 +346,22 @@ class TestUsageMetrics(MetricsTestCase):
         rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(exported.content.decode()))}
         self.assertEqual(rows, {'Industry Researcher': '1', 'No approved credential application': '1'})
 
+    def test_dataset_period_charts_rank_the_top_10_and_export_period_totals(self):
+        self.client.force_login(self.admin)
+        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+        page = self.client.get(reverse('usage_stats'), params)
+        by_key = {section['key']: section for section in page.context['sections']}
+        datasets = by_key['top_datasets']['period_chart']
+        self.assertEqual(datasets['labels'], [self.dataset.slug])
+        self.assertEqual(datasets['series'][0]['values'], [2])
+        versions = by_key['versions']
+        self.assertEqual(versions['period_chart']['labels'], [row['label'] for row in versions['rows']])
+        self.assertContains(page, "the bars don't add up to the total number of viewers")
+
+        exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'top_datasets-period'})
+        rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(exported.content.decode()))}
+        self.assertEqual(rows, {self.dataset.slug: '2'})
+
     def test_usage_overview_includes_approved_viewer_percentage_without_extra_column(self):
         self.client.force_login(self.admin)
         response = self.client.get(reverse('usage_stats'), {'start_date': '2020-01-01', 'end_date': '2020-12-31'})
