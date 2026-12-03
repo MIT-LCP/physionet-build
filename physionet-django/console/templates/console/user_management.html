@@ -236,6 +236,33 @@
     <li>No applications found.</li>
   {% endfor %}
   </ul>
+
+  <br>
+  <h3>Listed as a credentialing reference</h3>
+  <hr>
+  <p>Applications matching an associated email address or a recorded response from this account.</p>
+  <ul>
+  {% for application in reference_applications %}
+    <li>
+      {% if perms.user.change_credentialapplication %}
+        <a href="{% url 'view_credential_application' application.slug %}">{{ application.user.username }}</a>
+      {% else %}
+        {{ application.user.username }}
+      {% endif %}
+      &mdash; {{ application.get_status_display }}; submitted {{ application.application_datetime|date:"N j, Y" }}<br>
+      Reference email: {{ application.reference_email }}
+      {% if application.matched_email %}
+        ({% if application.matched_email.is_verified %}verified on this account{% else %}unverified on this account{% endif %})
+      {% elif application.reference_user_id == subject.id %}
+        (response recorded from this account; email no longer associated)
+      {% endif %}<br>
+      {% if application.reference_contact_datetime %}Contacted: {{ application.reference_contact_datetime }}{% else %}Not contacted{% endif %};
+      {% if application.reference_response_datetime %}responded {{ application.reference_response_datetime }}{% elif application.status == 0 %}awaiting response{% else %}no response recorded{% endif %}
+    </li>
+  {% empty %}
+    <li>No reference applications found.</li>
+  {% endfor %}
+  </ul>
   
 </div>
 {% endblock %}

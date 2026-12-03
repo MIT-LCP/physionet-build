@@ -4,10 +4,11 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.db.models import Min, Max
+from django.db.models import Max, Min, Q
 from django.views.decorators.http import require_POST
 
 from notification.models import News, Notification
+from user.models import AssociatedEmail, CredentialApplication
 
 
 def news(request, max_items=20):
@@ -75,11 +76,27 @@ def news_rss(request, max_items=100):
 @login_required
 def notification_list(request):
     notifications = Notification.objects.filter(recipient=request.user)
+    verified_emails = AssociatedEmail.objects.filter(
+        user=request.user, is_verified=True
+    ).values_list('email', flat=True)
+    reference_requests = CredentialApplication.objects.select_related('user').filter(
+        reference_email__lower__in=[email.lower() for email in verified_emails],
+        reference_contact_datetime__isnull=False,
+        reference_response_datetime__isnull=True,
+        status=CredentialApplication.Status.PENDING,
+    ).exclude(
+        user=request.user
+    ).exclude(
+        # Every pending application has had a token since 2023; links without
+        # one use the old route, which is due to be removed.
+        Q(reference_verification_token__isnull=True) | Q(reference_verification_token='')
+    ).order_by('-reference_contact_datetime')
     paginator = Paginator(notifications, 25)
     page_number = request.GET.get('page')
     page_obj = paginator.get_page(page_number)
     return render(request, 'notification/notifications.html', {
         'page_obj': page_obj,
+        'reference_requests': reference_requests,
     })
 
 
