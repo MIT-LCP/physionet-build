@@ -383,8 +383,14 @@ def project_on_hold(request, project_slug):
     if not (user.has_perm('project.can_assign_editor') or project.editor == user):
         messages.error(request, 'You do not have permission to change the on-hold status of this project.')
     elif 'place_on_hold' in request.POST:
+        was_on_hold = project.is_on_hold
         project.place_on_hold()
-        messages.success(request, f'Project "{project.title}" has been placed on hold.')
+        hold_message = request.POST.get('hold_message', '').strip()[:2000]
+        if hold_message and not was_on_hold:
+            notification.project_on_hold_notify(request, project, hold_message, user)
+            messages.success(request, f'Project "{project.title}" has been placed on hold and the authors have been notified.')
+        else:
+            messages.success(request, f'Project "{project.title}" has been placed on hold.')
     elif 'remove_from_hold' in request.POST:
         old_deadline = project.revision_deadline
         if project.remove_from_hold():

@@ -2256,6 +2256,56 @@ class TestOnHold(TestMixin):
         project.refresh_from_db()
         self.assertTrue(project.is_on_hold)
 
+    def test_place_on_hold_with_message_notifies_authors(self):
+        """A hold message is sent to every author and shown in-app."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+        author_users = [author.user for author in project.authors.all()]
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        mail.outbox.clear()
+
+        self.client.post(reverse('project_on_hold', args=(project.slug,)), data={
+            'place_on_hold': '',
+            'hold_message': 'We need to verify the data-use agreement.',
+        })
+
+        project.refresh_from_db()
+        self.assertTrue(project.is_on_hold)
+        self.assertEqual(len(mail.outbox), len(author_users))
+        self.assertTrue(all('Project placed on hold' in message.subject for message in mail.outbox))
+        self.assertTrue(all('verify the data-use agreement' in message.body for message in mail.outbox))
+        for author_user in author_users:
+            self.assertTrue(author_user.notifications.filter(
+                message=f'Project placed on hold: {project.title}').exists())
+
+    def test_place_on_hold_without_message_does_not_notify_authors(self):
+        """The existing silent hold action remains available."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        mail.outbox.clear()
+
+        self.client.post(reverse('project_on_hold', args=(project.slug,)), data={
+            'place_on_hold': '',
+            'hold_message': '   ',
+        })
+
+        project.refresh_from_db()
+        self.assertTrue(project.is_on_hold)
+        self.assertEqual(mail.outbox, [])
+
+    def test_hold_modal_is_available_on_project_lists(self):
+        """Both project lists provide the optional author-message modal."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+
+        self.client.login(username=self.ADMIN_USER, password=self.ADMIN_PASSWORD)
+        response = self.client.get(reverse('submitted_projects'))
+        self.assertContains(response, f'place-on-hold-{project.pk}')
+        self.assertContains(response, 'name="hold_message"')
+
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        response = self.client.get(reverse('editor_home'))
+        self.assertContains(response, f'place-on-hold-{project.pk}')
+        self.assertContains(response, 'Message to authors (optional)')
+
     def test_place_on_hold_denied_for_non_editor(self):
         """An editor who is not assigned to the project cannot place it on hold."""
         project = self._submit_and_assign(self.EDITOR_USER)
