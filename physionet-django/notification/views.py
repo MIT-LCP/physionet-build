@@ -8,6 +8,7 @@ from django.db.models import Min, Max
 from django.views.decorators.http import require_POST
 
 from notification.models import News, Notification
+from user.models import AssociatedEmail, CredentialApplication
 
 
 def news(request, max_items=20):
@@ -75,11 +76,21 @@ def news_rss(request, max_items=100):
 @login_required
 def notification_list(request):
     notifications = Notification.objects.filter(recipient=request.user)
+    verified_emails = AssociatedEmail.objects.filter(
+        user=request.user, is_verified=True
+    ).values_list('email', flat=True)
+    reference_requests = CredentialApplication.objects.select_related('user').filter(
+        reference_email__lower__in=[email.lower() for email in verified_emails],
+        reference_contact_datetime__isnull=False,
+        reference_response_datetime__isnull=True,
+        status=CredentialApplication.Status.PENDING,
+    ).exclude(user=request.user).order_by('-reference_contact_datetime')
     paginator = Paginator(notifications, 25)
     page_number = request.GET.get('page')
     page_obj = paginator.get_page(page_number)
     return render(request, 'notification/notifications.html', {
         'page_obj': page_obj,
+        'reference_requests': reference_requests,
     })
 
 

@@ -70,6 +70,66 @@ class CredentialReferenceAccountTests(TestCase):
         self.application.refresh_from_db()
         self.assertIsNone(self.application.reference_response_datetime)
 
+    def test_contacted_request_is_shown_on_reference_notifications_page(self):
+        self.application.reference_email = 'Reference@Example.com'
+        self.application.reference_contact_datetime = timezone.now()
+        self.application.save()
+        self.client.force_login(self.reference)
+
+        response = self.client.get(reverse('notification_list'))
+
+        self.assertContains(response, 'Reference requests awaiting your response')
+        self.assertContains(response, self.url)
+        self.assertContains(response, 'Alex Applicant')
+        self.assertEqual(list(response.context['reference_requests']), [self.application])
+
+    def test_notifications_show_only_open_requests_for_verified_email(self):
+        self.application.reference_contact_datetime = timezone.now()
+        self.application.save()
+        email = self.reference.get_primary_email()
+        email.is_verified = False
+        email.save()
+        self.client.force_login(self.reference)
+        self.assertNotContains(self.client.get(reverse('notification_list')),
+                               'Reference requests awaiting your response')
+
+        email.is_verified = True
+        email.save()
+        self.assertContains(self.client.get(reverse('notification_list')), self.url)
+
+        self.application.status = CredentialApplication.Status.REJECTED
+        self.application.save()
+        self.assertNotContains(self.client.get(reverse('notification_list')), self.url)
+
+    def test_staff_user_page_lists_reference_applications_and_email_status(self):
+        older_application = CredentialApplication.objects.create(
+            user=self.applicant, slug='older-ref-request',
+            first_names='Alex', last_name='Applicant',
+            researcher_category=3,
+            reference_name='Reference Person',
+            reference_email='reference@example.com',
+            status=CredentialApplication.Status.REJECTED,
+        )
+        self.other_user.is_superuser = True
+        self.other_user.save()
+        self.client.force_login(self.other_user)
+        url = reverse('user_management', args=[self.reference.username])
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {application.pk for application in response.context['reference_applications']},
+            {self.application.pk, older_application.pk},
+        )
+        self.assertContains(response, 'verified on this account')
+        self.assertContains(response, 'Rejected')
+
+        email = self.reference.get_primary_email()
+        email.is_verified = False
+        email.save()
+        self.assertContains(self.client.get(url), 'unverified on this account')
+
     def test_verified_secondary_address_can_respond(self):
         self.application.reference_email = 'alternate@example.com'
         self.application.save()

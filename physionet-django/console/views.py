@@ -2159,6 +2159,20 @@ def user_management(request, username):
     projects['Published'] = PublishedProject.objects.filter(authors__user=user).order_by('-publish_datetime')
 
     credentialing_app = CredentialApplication.objects.filter(user=user).order_by("application_datetime")
+    associated_emails = {
+        email.email.lower(): email
+        for group in emails.values() for email in group
+    }
+    reference_applications = list(
+        CredentialApplication.objects.select_related('user').filter(
+            Q(reference_email__lower__in=associated_emails)
+            | Q(reference_user=user)
+        ).order_by('-application_datetime')
+    )
+    for application in reference_applications:
+        application.matched_email = associated_emails.get(
+            application.reference_email.lower()
+        )
 
     groups = user.groups.all()
     has_host_permission = groups.filter(name='host').exists()
@@ -2173,6 +2187,7 @@ def user_management(request, username):
                                                             'projects': projects,
                                                             'training_list': training,
                                                             'credentialing_app': credentialing_app,
+                                                            'reference_applications': reference_applications,
                                                             'aws_info': aws_info,
                                                             'gcp_info': gcp_info,
                                                             'is_restricted': is_restricted})
