@@ -5318,6 +5318,23 @@ def _account_age_pie(section, start, end, empty_label=None):
         section['pie_chart']['empty_label'] = empty_label
 
 
+def _period_bar_chart(section, start, end, limit=None):
+    """Chart the period totals of the rows with information, before the table is paginated."""
+    rows = section['rows']
+    if limit and len(rows) > limit:
+        rows = rows[:limit] + [{'label': f'Other countries ({len(rows) - limit})',
+                                'count': sum(row['count'] for row in rows[limit:])}]
+    section['period_chart_id'] = f"usage-{section['key']}-period"
+    section['period_chart_query'] = _export_query(start, end, f"{section['key']}-period")
+    section['period_chart'] = {
+        'type': 'horizontal-bar', 'integer': True, 'legend': False,
+        'row_height': 40, 'label_wrap': 44, 'label_font_size': 12, 'label_line_height': 14,
+        'labels': [row['label'] for row in rows],
+        'series': [{'name': section['count_header'], 'values': [row['count'] for row in rows],
+                    'color': '#2563eb'}],
+    }
+
+
 def _approved_country_group(section, start, end):
     """Report viewers without an approved application beside the country table, not inside it."""
     no_approval = sum(row['count'] for row in section['unavailable_rows']
@@ -5367,6 +5384,9 @@ def usage_stats(request):
         return usage_trends_csv(trends[key], f'usage-{key}-monthly-stats.csv')
     if export == 'account-age':
         return _sections_csv([by_key['account_age']], start, end, 'usage-account-age-stats.csv')
+    if export in ('category-period', 'country-period'):
+        key = export.removesuffix('-period')
+        return _sections_csv([by_key[key]], start, end, f'usage-{key}-period-stats.csv')
     if export == 'csv':
         return _sections_csv(sections, start, end, 'usage-stats.csv')
 
@@ -5395,6 +5415,8 @@ def usage_stats(request):
             section['category_export_query'] = _export_query(start, end, 'category-monthly')
         if section['has_coverage']:
             _split_coverage(section)
+        if key in ('category', 'country'):
+            _period_bar_chart(section, start, end, limit=10 if key == 'country' else None)
         if key == 'country':
             section['country_trend'] = usage_country_trends(start, end, usage_trend, demographics)
             section['country_trend_query'] = _export_query(start, end, 'country-monthly')
