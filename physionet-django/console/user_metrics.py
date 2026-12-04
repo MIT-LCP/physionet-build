@@ -17,6 +17,11 @@ USER_DESCRIPTION = (
     'before the last day of the month, or the selected end date for a partial month, and still exists today.'
 )
 
+USERS_PAGE_DESCRIPTION = (
+    'Selected period: accounts by join date between the chosen dates. Current snapshot: active accounts by last '
+    'login as of now. ' + USER_DESCRIPTION
+)
+
 USER_DATES_CACHE_KEY = 'console:users:record-dates:v1'
 
 # Most accounts last logged in over a year ago, so that group is split at five years.

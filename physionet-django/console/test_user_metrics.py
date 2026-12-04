@@ -83,6 +83,9 @@ class TestUserMetrics(TestCase):
         # The date inputs carry the bounds and the CSV keeps the snapshot time, so the page doesn't repeat them.
         self.assertNotContains(response, 'Available records:')
         self.assertNotContains(response, 'Snapshot:')
+        # The explanation of the two parts of the page is in the Users help text.
+        self.assertNotContains(response, 'Current snapshot: active accounts by last login as of now.</p>')
+        self.assertContains(response, 'Selected period: accounts by join date between the chosen dates.')
         rows = list(csv.reader(StringIO(self.client.get(url, {**dates, 'export': 'monthly'}).content.decode())))
         self.assertEqual(rows[1][:3], ['2020-01', '2', '1'])
         rows = list(csv.reader(StringIO(self.client.get(url, {**dates, 'export': 'total-monthly'}).content.decode())))

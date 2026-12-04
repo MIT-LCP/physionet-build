@@ -38,7 +38,7 @@ from console.usage_trends import (
     usage_dataset_trends,
 )
 from console.usage import UsageDateForm, access_metrics, usage_csv, usage_metrics, usage_record_dates, usage_sections
-from console.user_metrics import USER_DESCRIPTION, last_login_summary, user_record_dates, user_trend
+from console.user_metrics import USERS_PAGE_DESCRIPTION, last_login_summary, user_record_dates, user_trend
 from dal import autocomplete
 from django.conf import settings
 from django.contrib import messages
@@ -5606,7 +5606,7 @@ def user_stats(request):
                                     for row in summary['rows']]})
     record_dates = user_record_dates()
     form = _metrics_form(request, record_dates)
-    context = {'form': form, 'record_dates': record_dates, 'user_description': USER_DESCRIPTION}
+    context = {'form': form, 'record_dates': record_dates, 'user_description': USERS_PAGE_DESCRIPTION}
     if not form.is_valid():
         return render(request, 'console/user_stats.html', context, status=400)
     start, end = form.cleaned_data['start_date'], form.cleaned_data['end_date']
