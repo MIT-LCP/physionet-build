@@ -395,7 +395,10 @@ def project_on_hold(request, project_slug):
         if hold_message and not was_on_hold:
             HoldLog.objects.create(project=project, message=hold_message)
             notification.project_on_hold_notify(request, project, hold_message, user)
-            messages.success(request, f'Project "{project.title}" has been placed on hold and the authors have been notified.')
+            messages.success(
+                request,
+                f'Project "{project.title}" has been placed on hold and the authors have been notified.'
+            )
         else:
             messages.success(request, f'Project "{project.title}" has been placed on hold.')
     elif 'remove_from_hold' in request.POST:

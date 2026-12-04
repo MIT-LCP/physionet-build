@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("project", "0119_s3_download_metrics"),
+        ("project", "0120_activeproject_archive_submission_status"),
     ]
 
     operations = [

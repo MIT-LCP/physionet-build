@@ -32,7 +32,7 @@ from project.modelcomponents.metadata import (
     UploadedDocument,
 )
 from project.modelcomponents.publishedproject import PublishedProject
-from project.modelcomponents.submission import CopyeditLog, EditLog, HoldLog, RevisionType, SubmissionInfo
+from project.modelcomponents.submission import CopyeditLog, EditLog, RevisionType, SubmissionInfo
 from project.modelcomponents.unpublishedproject import UnpublishedProject
 from project.reference_citations import citation_problems
 import project.tasks as tasks
