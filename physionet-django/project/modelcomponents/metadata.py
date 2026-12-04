@@ -311,6 +311,10 @@ class Metadata(models.Model):
         """
         return self.copyedit_logs.order_by('start_datetime').all()
 
+    def hold_log_history(self):
+        """Get author-facing hold messages in the order they were sent."""
+        return self.hold_logs.order_by('created_datetime').all()
+
     def info_card(self, include_emails=True, force_calculate=False):
         """
         Get all the information needed for the project info card

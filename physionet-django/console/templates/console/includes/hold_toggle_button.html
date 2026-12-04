@@ -1,13 +1,43 @@
-<form action="{% url 'project_on_hold' project.slug %}" method="post" class="d-inline">
-  {% csrf_token %}
-  <input type="hidden" name="redirect" value="{{ request.get_full_path }}">
-  {% if action == 'on_hold' %}
-    <button type="submit" name="place_on_hold" class="{{ button_class|default:'btn btn-outline-secondary btn-sm' }}">
-      {{ button_label|default:"Place on Hold" }}
-    </button>
-  {% elif action == 'remove_hold' %}
+{% if action == 'on_hold' %}
+  <button type="button" class="{{ button_class|default:'btn btn-outline-secondary btn-sm' }}"
+          data-toggle="modal" data-target="#place-on-hold-{{ project.pk }}">
+    {{ button_label|default:"Place on Hold" }}
+  </button>
+
+  <div class="modal fade" id="place-on-hold-{{ project.pk }}" tabindex="-1" role="dialog"
+       aria-labelledby="place-on-hold-title-{{ project.pk }}" aria-hidden="true">
+    <div class="modal-dialog" role="document">
+      <form action="{% url 'project_on_hold' project.slug %}" method="post" class="modal-content">
+        {% csrf_token %}
+        <input type="hidden" name="redirect" value="{{ request.get_full_path }}">
+        <div class="modal-header">
+          <h5 class="modal-title" id="place-on-hold-title-{{ project.pk }}">Place project on hold</h5>
+          <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+            <span aria-hidden="true">&times;</span>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p>Place <strong>{{ project.title }}</strong> on hold?</p>
+          <div class="form-group mb-0">
+            <label for="hold-message-{{ project.pk }}">Message to authors (optional)</label>
+            <textarea class="form-control" id="hold-message-{{ project.pk }}" name="hold_message" rows="4"
+                      maxlength="2000" placeholder="Explain why the project is being placed on hold..."></textarea>
+            <small class="form-text text-muted">A message will notify all authors by email and in the site.</small>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-dismiss="modal">Cancel</button>
+          <button type="submit" name="place_on_hold" class="btn btn-outline-secondary">Confirm</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{% elif action == 'remove_hold' %}
+  <form action="{% url 'project_on_hold' project.slug %}" method="post" class="d-inline">
+    {% csrf_token %}
+    <input type="hidden" name="redirect" value="{{ request.get_full_path }}">
     <button type="submit" name="remove_from_hold" class="{{ button_class|default:'btn btn-success btn-sm' }}">
       {{ button_label|default:"Remove from Hold" }}
     </button>
-  {% endif %}
-</form>
+  </form>
+{% endif %}
