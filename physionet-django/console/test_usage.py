@@ -309,6 +309,11 @@ class TestUsageMetrics(MetricsTestCase):
             chart = countries['period_chart']
             self.assertEqual(chart['labels'], [f'Country {i}' for i in range(10)] + ['Other countries (2)'])
             self.assertEqual(sum(chart['series'][0]['values']), 78)
+            # The chart line uses the same approved-application denominator as the country table.
+            self.assertNotContains(page, '78 / 83 registered viewers')
+            self.assertContains(page, 'Each viewer is counted once over the whole period. Country information '
+                                      'available for\n        78 / 78 viewers with an approved application')
+            self.assertContains(page, 'title="Includes all rows, including those not shown in the chart"')
             self.assertEqual(countries['unavailable_rows'], [])
             self.assertEqual(countries['without_approval']['total'], 5)
             self.assertEqual(countries['approved_group_total'], 78)

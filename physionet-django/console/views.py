@@ -5378,11 +5378,11 @@ def _account_age_pie(section, start, end, empty_label=None):
         section['pie_chart']['empty_label'] = empty_label
 
 
-def _period_bar_chart(section, start, end, limit=None):
+def _period_bar_chart(section, start, end, limit=None, other_label='Other'):
     """Chart the period totals of the rows with information, before the table is paginated."""
     rows = section['rows']
     if limit and len(rows) > limit:
-        rows = rows[:limit] + [{'label': f'Other countries ({len(rows) - limit})',
+        rows = rows[:limit] + [{'label': f'{other_label} ({len(rows) - limit})',
                                 'count': sum(row['count'] for row in rows[limit:])}]
     section['period_chart_id'] = f"usage-{section['key']}-period"
     section['period_chart_query'] = _export_query(start, end, f"{section['key']}-period")
@@ -5473,7 +5473,10 @@ def usage_stats(request):
         if section['has_coverage']:
             _split_coverage(section)
         if key in ('category', 'country'):
-            _period_bar_chart(section, start, end, limit=10 if key == 'country' else None)
+            if key == 'country':
+                _period_bar_chart(section, start, end, limit=10, other_label='Other countries')
+            else:
+                _period_bar_chart(section, start, end)
         if key == 'country':
             section['country_trend'] = usage_country_trends(start, end, usage_trend, demographics)
             section['country_trend_query'] = _export_query(start, end, 'country-monthly')
