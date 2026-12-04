@@ -106,8 +106,39 @@
 <script src="{% static 'custom/js/enable-popover.js' %}?v=3"></script>
 <script>
   var slugInput = document.getElementById('id_slug');
+  var slugCharacterCount;
+
+  function updateSlugCharacterCount() {
+    slugCharacterCount.textContent = slugInput.value.length + '/{{ max_slug_length }}';
+  }
+
+  function normalizePastedSlug(event) {
+    var pastedText = event.clipboardData.getData('text');
+    var selectionStart = slugInput.selectionStart;
+    var selectionEnd = slugInput.selectionEnd;
+    var availableLength = slugInput.maxLength - (slugInput.value.length - (selectionEnd - selectionStart));
+    var normalizedText = pastedText.toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, availableLength)
+      .replace(/-+$/, '');
+
+    event.preventDefault();
+    slugInput.value = slugInput.value.slice(0, selectionStart) + normalizedText + slugInput.value.slice(selectionEnd);
+    slugInput.setSelectionRange(selectionStart + normalizedText.length, selectionStart + normalizedText.length);
+    slugInput.dispatchEvent(new Event('input', {bubbles: true}));
+  }
+
   if (slugInput) {
-    slugInput.onkeyup = checkSlug;
+    slugCharacterCount = document.createElement('small');
+    slugCharacterCount.className = 'form-text text-muted';
+    slugCharacterCount.id = 'slug-character-count';
+    slugCharacterCount.setAttribute('aria-live', 'polite');
+    slugInput.insertAdjacentElement('afterend', slugCharacterCount);
+    slugInput.addEventListener('input', checkSlug);
+    slugInput.addEventListener('input', updateSlugCharacterCount);
+    slugInput.addEventListener('paste', normalizePastedSlug);
+    updateSlugCharacterCount();
   }
   var publishDatetimeInput = document.getElementById('id_publish_datetime');
   function updatePublishButton() {
