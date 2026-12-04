@@ -9,8 +9,10 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from console.user_metrics import USER_DATES_CACHE_KEY, last_login_summary, user_record_dates, user_trend
-from user.models import User
+from console.user_metrics import (
+    USER_DATES_CACHE_KEY, credentialed_profile, last_login_summary, user_record_dates, user_trend,
+)
+from user.models import CredentialApplication, User
 
 
 class TestUserMetrics(TestCase):
@@ -118,3 +120,43 @@ class TestUserMetrics(TestCase):
     def test_page_requires_stats_permission(self):
         self.client.force_login(User.objects.get(email='joined-0@example.com'))
         self.assertEqual(self.client.get(reverse('user_stats')).status_code, 403)
+
+    def test_credentialed_profile_uses_latest_approved_application(self):
+        User.objects.update(is_credentialed=False)
+        profiles = [('joined-0@example.com', 'US', 4, 0), ('joined-2@example.com', 'BR', 0, 1),
+                    ('joined-3@example.com', 'BR', 0, 0)]
+        for email, country, category, course in profiles:
+            user = User.objects.get(email=email)
+            CredentialApplication.objects.create(
+                user=user, slug=f'profile-{user.pk}', first_names='First', last_name='Last',
+                researcher_category=category, country=country, course_category=course,
+                status=CredentialApplication.Status.ACCEPTED)
+            User.objects.filter(pk=user.pk).update(is_credentialed=True)
+        # Credentialed without an approved application on record, so no category or country.
+        CredentialApplication.objects.filter(user=self.admin).delete()
+        User.objects.filter(pk=self.admin.pk).update(is_credentialed=True)
+        # An inactive credentialed account is left out.
+        User.objects.filter(email='joined-1@example.com').update(is_credentialed=True)
+
+        profile = credentialed_profile()
+        tiles = {tile['label']: tile['count'] for tile in profile['tiles']}
+        self.assertEqual(tiles, {'Credentialed users': 4, 'Outside the United States': 2, 'Academia': 2})
+        self.assertEqual(profile['sector']['rows'], [['Academia', 2, 66.7], ['Industry', 1, 33.3]])
+        self.assertEqual(profile['sector']['missing'], 1)
+        self.assertEqual(profile['sector']['chart']['labels'], ['Academia (66.7%)', 'Industry (33.3%)'])
+
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse('user_stats'), {'start_date': '2020-01-01', 'end_date': '2020-03-31'})
+        self.assertContains(page, 'Credentialed users</h2>')
+        self.assertContains(page, 'What do our credentialed users look like?')
+        rows = list(csv.reader(StringIO(self.client.get(reverse('user_stats'),
+                                                        {'export': 'credentialed'}).content.decode())))
+        self.assertIn(['Country', 'Brazil', '2', '66.7'], rows)
+        self.assertIn(['Researcher category', 'Missing or unrecognized', '1', ''], rows)
+        self.assertIn(['Researcher category', 'Student', '2', '66.7'], rows)
+        self.assertIn(['Sector', 'Academia', '2', '66.7'], rows)
+
+    def test_every_researcher_category_has_a_sector(self):
+        from console.user_metrics import SECTOR_BY_CATEGORY, SECTORS
+        self.assertEqual(set(SECTOR_BY_CATEGORY), {code for code, _ in CredentialApplication.RESEARCHER_CATEGORIES})
+        self.assertLessEqual(set(SECTOR_BY_CATEGORY.values()), set(SECTORS))

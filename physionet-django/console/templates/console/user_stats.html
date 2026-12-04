@@ -45,6 +45,31 @@
   </div>
 </section>
 {% endif %}
+
+{% if credentialed_profile %}
+{% with profile=credentialed_profile %}
+<section id="users-credentialed" aria-labelledby="users-credentialed-heading">
+  <h2 class="h4 mt-4 mb-3">Credentialed users</h2>
+  <div class="card mb-3">
+    <div class="card-header"><h3 class="h5 mb-0 d-inline" id="users-credentialed-heading">{{ profile.title }}</h3>{% include 'console/metrics_help.html' with title=profile.title description=profile.description %}</div>
+    <div class="card-body">
+      <div class="row" role="list" aria-label="Credentialed users overview">
+        {% for tile in profile.tiles %}
+        <div class="col-12 col-sm-6 col-xl-4 mb-3" role="listitem">
+          <div class="metrics-overview-tile border rounded p-3 h-100">
+            <div class="metrics-overview-value">{{ tile.count|floatformat:"0g" }}</div>
+            <div class="mt-2">{{ tile.label }}</div>
+            {% if tile.note %}<small class="d-block text-muted mt-2">{{ tile.note }}</small>{% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% include 'console/user_profile_chart.html' with part=profile.sector %}
+    </div>
+  </div>
+</section>
+{% endwith %}
+{% endif %}
 </div>
 {% endblock %}
 

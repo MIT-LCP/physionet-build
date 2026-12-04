@@ -1,0 +1,14 @@
+<div class="mb-4">
+  <div class="font-weight-bold mb-2">{{ part.title }}</div>
+  <p class="small text-muted">Information available for {{ part.known }} credentialed users{% if part.missing %}; {{ part.missing }} without it are not shown{% endif %}.</p>
+  <div data-metrics-chart="{{ part.id }}" data-title="{{ part.title }} of credentialed users" data-label="Credentialed users by {{ part.title|lower }}. Exact values are in the table below."></div>
+  {{ part.chart|json_script:part.id }}
+  {% include 'console/metrics_chart_downloads.html' with chart_id=part.id csv_query='export=credentialed' csv_title='Includes sectors, each researcher category, every country and course use' %}
+  <details>
+    <summary>Show {{ part.title|lower }} table</summary>
+    <div class="table-responsive"><table class="table table-bordered table-sm">
+      <thead><tr><th scope="col">{{ part.title }}</th><th scope="col">Credentialed users</th><th scope="col">Share (%)</th></tr></thead>
+      <tbody>{% for label, count, share in part.rows %}<tr><td>{{ label }}</td><td>{{ count }}</td><td>{{ share }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+</div>
