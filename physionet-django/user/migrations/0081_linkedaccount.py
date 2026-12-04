@@ -19,11 +19,6 @@ class Migration(migrations.Migration):
                 ('provider', models.CharField(choices=[('orcid', 'ORCID'), ('khdp', 'KHDP')], max_length=20)),
                 ('external_id', models.CharField(max_length=255)),
                 ('linked_at', models.DateTimeField()),
-                ('access_token', models.CharField(blank=True, max_length=1024, null=True)),
-                ('refresh_token', models.CharField(blank=True, max_length=1024, null=True)),
-                ('token_type', models.CharField(blank=True, max_length=50, null=True)),
-                ('token_scope', models.CharField(blank=True, max_length=512, null=True)),
-                ('token_expires_at', models.DateTimeField(blank=True, null=True)),
                 ('provider_data', models.JSONField(blank=True, default=dict)),
                 (
                     'user',

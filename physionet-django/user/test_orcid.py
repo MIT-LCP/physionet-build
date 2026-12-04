@@ -380,7 +380,8 @@ class OrcidLinkTests(TestCase):
         assert_linked_account_matches(self, self.user, LinkedAccount.Provider.ORCID)
         linked = LinkedAccount.objects.get(user=self.user, provider=LinkedAccount.Provider.ORCID)
         self.assertEqual(linked.external_id, ORCID_TOKEN['orcid'])
-        self.assertEqual(linked.access_token, ORCID_TOKEN['access_token'])
+        # The tokens stay in the Orcid table only.
+        self.assertEqual(Orcid.objects.get(user=self.user).access_token, ORCID_TOKEN['access_token'])
 
     def test_link_different_id_updates_linked_account(self):
         self.link(ORCID_TOKEN)
@@ -420,6 +421,18 @@ class OrcidLinkTests(TestCase):
         self.assertEqual(own_link.orcid_id, OTHER_ORCID_ID)
         self.assertEqual(own_link.name, 'Own Name')
         assert_linked_account_matches(self, self.user, LinkedAccount.Provider.ORCID)
+
+    def test_link_empty_id_saves_nothing(self):
+        # An empty iD passes full_clean() (the field may be blank) but can't be
+        # copied to LinkedAccount, so neither row is saved.
+        with self.assertLogs('user.views', 'ERROR'):
+            response = self.link(dict(ORCID_TOKEN, orcid=''))
+
+        self.assertRedirects(response, reverse('edit_orcid'), fetch_redirect_response=False)
+        messages = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertEqual(messages, ['Failed to save ORCID account.'])
+        self.assertFalse(Orcid.objects.filter(user=self.user).exists())
+        self.assertFalse(LinkedAccount.objects.filter(user=self.user).exists())
 
     def test_link_other_database_error_saves_nothing(self):
         # An IntegrityError that is not a clash with another user's link is not

@@ -536,7 +536,8 @@ class KhdpAuthCallbackTests(TestCase):
         assert_linked_account_matches(self, self.user, LinkedAccount.Provider.KHDP)
         linked = LinkedAccount.objects.get(user=self.user, provider=LinkedAccount.Provider.KHDP)
         self.assertEqual(linked.external_id, 'khdp-public-uuid-123')
-        self.assertEqual(linked.access_token, 'mock-access-token')
+        # The token stays in the KhdpAccount table only.
+        self.assertEqual(KhdpAccount.objects.get(user=self.user).access_token, 'mock-access-token')
 
     def test_update_existing_khdp_account_updates_linked_account(self):
         """Linking again updates the user's LinkedAccount row."""
@@ -580,17 +581,6 @@ class KhdpAuthCallbackTests(TestCase):
         with patch('user.views.sync_user', side_effect=IntegrityError('test error')):
             with self.assertLogs('user.views', 'ERROR'):
                 response = self.run_callback()
-
-        messages = [str(m) for m in get_messages(response.wsgi_request)]
-        self.assertEqual(messages, ['Failed to save KHDP account.'])
-        self.assert_nothing_linked()
-
-    def test_unusable_token_expiry_saves_nothing(self):
-        """An expiry that LinkedAccount can't store shows the generic message and saves nothing."""
-        token_response = dict(self.mock_token_response, expires_in=-10**10)
-
-        with self.assertLogs('user.views', 'ERROR'):
-            response = self.run_callback(token_response)
 
         messages = [str(m) for m in get_messages(response.wsgi_request)]
         self.assertEqual(messages, ['Failed to save KHDP account.'])

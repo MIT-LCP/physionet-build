@@ -840,6 +840,10 @@ def auth_orcid(request):
             if not held_by_another_user(request.user, LinkedAccount.Provider.ORCID, orcid_id):
                 raise
             messages.error(request, 'This ORCID account is already in use by another account!')
+        except LinkedAccountError as e:
+            # For example an empty iD: the Orcid row is rolled back too.
+            logger.error("ORCID account save failed: %s", str(e), exc_info=True)
+            messages.error(request, 'Failed to save ORCID account.')
 
     return redirect('edit_orcid')
 

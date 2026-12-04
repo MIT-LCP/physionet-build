@@ -987,8 +987,7 @@ class LinkedAccount(models.Model):
 
     external_id is the provider's identifier for the account: the ORCID iD,
     or the KHDP publicUuid. provider_data holds the other fields kept from
-    the provider, never tokens. Token columns are null when the provider
-    gave no value.
+    the provider. Tokens are not copied: they stay in the old tables.
     """
     class Provider(models.TextChoices):
         ORCID = 'orcid', 'ORCID'
@@ -1000,11 +999,6 @@ class LinkedAccount(models.Model):
     # Copied from the old tables, so this is set explicitly and not
     # auto_now_add.
     linked_at = models.DateTimeField()
-    access_token = models.CharField(max_length=1024, null=True, blank=True)
-    refresh_token = models.CharField(max_length=1024, null=True, blank=True)
-    token_type = models.CharField(max_length=50, null=True, blank=True)
-    token_scope = models.CharField(max_length=512, null=True, blank=True)
-    token_expires_at = models.DateTimeField(null=True, blank=True)
     provider_data = models.JSONField(default=dict, blank=True)
 
     class Meta:

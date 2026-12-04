@@ -9,24 +9,15 @@ tables are empty.
 import datetime
 from decimal import Decimal
 from io import StringIO
+from unittest import skipUnless
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
-from user.linked_accounts import (
-    CREATED,
-    DELETED,
-    PROVIDERS,
-    TOKEN_FIELDS,
-    UNCHANGED,
-    UPDATED,
-    LinkedAccountError,
-    datetime_to_expiry,
-    expiry_to_datetime,
-    sync_user,
-)
+from user.linked_accounts import CREATED, DELETED, PROVIDERS, UNCHANGED, UPDATED, sync_user
 from user.models import KhdpAccount, LinkedAccount, Orcid, User
 
 UTC = datetime.timezone.utc
@@ -35,9 +26,8 @@ ORCID_ID = '0000-0002-8983-9907'
 OTHER_ORCID_ID = '0000-0001-5109-3700'
 KHDP_UUID = '6f1c2a9e-0b7d-4c55-9a31-2e8d4b7f0c11'
 
-# Seconds since the epoch with a fraction that every database stores exactly.
+# The old rows keep tokens and their expiry; none of them is copied.
 EXPIRY = Decimal('2242899965.5')
-EXPIRY_DATETIME = datetime.datetime(2041, 1, 27, 11, 46, 5, 500000, tzinfo=UTC)
 LINKED_AT = datetime.datetime(2024, 5, 6, 7, 8, 9, 123456, tzinfo=UTC)
 KHDP_LINKED_AT = datetime.datetime(2025, 2, 3, 4, 5, 6, tzinfo=UTC)
 
@@ -110,8 +100,7 @@ def linked_values(user):
     """All LinkedAccount rows of a user, as comparable tuples."""
     return list(
         LinkedAccount.objects.filter(user=user).order_by('provider').values_list(
-            'pk', 'provider', 'external_id', 'linked_at', 'access_token', 'refresh_token',
-            'token_type', 'token_scope', 'token_expires_at', 'provider_data',
+            'pk', 'provider', 'external_id', 'linked_at', 'provider_data',
         )
     )
 
@@ -153,29 +142,6 @@ class LinkedAccountConstraintTests(TestCase):
         self.assertFalse(LinkedAccount.objects.filter(external_id=ORCID_ID).exists())
 
 
-class ExpiryConversionTests(TestCase):
-    """Old token expiry (seconds since the epoch) to datetime and back."""
-
-    def test_conversion_is_exact_both_ways(self):
-        cases = [
-            (EXPIRY, EXPIRY_DATETIME),
-            (Decimal('2242899965.166591'), datetime.datetime(2041, 1, 27, 11, 46, 5, 166591, tzinfo=UTC)),
-        ]
-        for seconds, moment in cases:
-            with self.subTest(seconds=seconds):
-                self.assertEqual(expiry_to_datetime(seconds), moment)
-                self.assertEqual(datetime_to_expiry(moment), seconds)
-        # 0 means no expiry.
-        self.assertIsNone(expiry_to_datetime(Decimal(0)))
-        self.assertIsNone(expiry_to_datetime(Decimal('0E-40')))
-        self.assertEqual(datetime_to_expiry(None), 0)
-
-    def test_odd_values_are_refused(self):
-        for value in (Decimal(-1), Decimal('NaN'), Decimal('Infinity'), Decimal('1E+20'), 'soon', None):
-            with self.subTest(value=value), self.assertRaises(LinkedAccountError):
-                expiry_to_datetime(value)
-
-
 class SyncUserTests(TestCase):
     """sync_user() makes the new row match the old one."""
 
@@ -214,7 +180,20 @@ class SyncUserTests(TestCase):
         self.assertEqual(sync_user(user, 'orcid'), DELETED)
         self.assertFalse(LinkedAccount.objects.filter(user=user).exists())
 
-    def test_no_token_in_provider_data(self):
+    @skipUnless(connection.vendor == 'postgresql', 'only PostgreSQL shows the row lock in the SQL')
+    def test_locks_the_old_row(self):
+        make_orcid(self.user)
+        make_khdp(self.user)
+        for key, mapping in PROVIDERS.items():
+            with self.subTest(provider=key), CaptureQueriesContext(connection) as queries:
+                sync_user(self.user, key)
+            table = f'"{mapping.old_model._meta.db_table}"'
+            old_queries = [query['sql'] for query in queries if f'FROM {table}' in query['sql']]
+            self.assertEqual(len(old_queries), 1, old_queries)
+            self.assertIn('FOR UPDATE', old_queries[0])
+
+    def test_no_token_is_copied(self):
+        self.assertFalse([field.name for field in LinkedAccount._meta.get_fields() if 'token' in field.name])
         for key, mapping in PROVIDERS.items():
             with self.subTest(provider=key):
                 self.assertFalse(any('token' in field for field in mapping.kept_fields), mapping.kept_fields)
@@ -243,21 +222,11 @@ class BackfillTests(TestCase):
             'orcid': {
                 'external_id': ORCID_ID,
                 'linked_at': LINKED_AT,
-                'access_token': ORCID_FIELDS['access_token'],
-                'refresh_token': ORCID_FIELDS['refresh_token'],
-                'token_type': 'bearer',
-                'token_scope': '/read-limited /activities/update',
-                'token_expires_at': EXPIRY_DATETIME,
                 'provider_data': {'name': 'Ada Lovelace'},
             },
             'khdp': {
                 'external_id': KHDP_UUID,
                 'linked_at': KHDP_LINKED_AT,
-                'access_token': 'khdp-access-token-value',
-                'refresh_token': None,
-                'token_type': 'Bearer',
-                'token_scope': None,
-                'token_expires_at': EXPIRY_DATETIME,
                 'provider_data': {
                     'khdp_user_id': 'ada.l',
                     'name': 'Ada Lovelace',
@@ -276,16 +245,6 @@ class BackfillTests(TestCase):
         george = Orcid.objects.get(user__username='george')
         linked = LinkedAccount.objects.get(user=george.user, provider='orcid')
         self.assertEqual((linked.external_id, linked.linked_at), ('12345', george.datetime_added))
-
-    def test_empty_values_become_null(self):
-        make_orcid(self.user, name='', access_token='', refresh_token='', token_type='', token_scope='',
-                   token_expiration=0)
-        run('backfill_linked_accounts')
-        linked = LinkedAccount.objects.get(user=self.user, provider='orcid')
-        for field in TOKEN_FIELDS + ('token_expires_at',):
-            with self.subTest(field=field):
-                self.assertIsNone(getattr(linked, field))
-        self.assertEqual(linked.provider_data, {'name': ''})
 
     def test_running_twice_gives_the_same_rows(self):
         make_orcid(self.user)
@@ -312,8 +271,6 @@ class BackfillTests(TestCase):
     def test_rows_that_cannot_be_copied_are_listed_and_skipped(self):
         empty_id = make_user('emptyid')
         make_orcid(empty_id, orcid_id='')
-        odd_expiry = make_user('oddexpiry')
-        make_khdp(odd_expiry, token_expiration=Decimal(-5))
         # Two users with the same iD: the first is copied, the second clashes.
         make_orcid(self.user)
         clash = make_user('clashuser')
@@ -327,12 +284,11 @@ class BackfillTests(TestCase):
         # The run goes on past the skipped users, then fails.
         output = run_failing(self, 'backfill_linked_accounts')
 
-        self.assertIn('skipped 4 user(s)', output)
+        self.assertIn('skipped 3 user(s)', output)
         self.assertIn(f'emptyid (user {empty_id.pk}), ORCID: ORCID identifier is empty', output)
-        self.assertIn(f'oddexpiry (user {odd_expiry.pk}), KHDP: token expiry -5 is not a valid time', output)
         self.assertIn(f'clashuser (user {clash.pk}), ORCID:', output)
         self.assertIn(f'halfuser (user {half.pk}), KHDP: KHDP identifier is empty', output)
-        for user in (empty_id, odd_expiry, clash, half):
+        for user in (empty_id, clash, half):
             with self.subTest(user=user.username):
                 self.assertFalse(LinkedAccount.objects.filter(user=user).exists())
         self.assertEqual(LinkedAccount.objects.get(user=self.user).external_id, ORCID_ID)
@@ -359,29 +315,19 @@ class CheckTests(TestCase):
         self.assertIn('Differences between old and new rows: 0', output)
         self.assertIn('No problems or differences.', output)
 
-    def test_expiry_within_a_second_is_not_a_difference(self):
-        LinkedAccount.objects.filter(user=self.user, provider='orcid').update(
-            token_expires_at=EXPIRY_DATETIME + datetime.timedelta(microseconds=400000),
-        )
-        output = run('check_linked_accounts')
-        self.assertIn('Differences between old and new rows: 0', output)
-
     def test_reports_rows_that_cannot_be_copied(self):
         empty_orcid = make_user('emptyorcid')
         make_orcid(empty_orcid, orcid_id='')
         empty_khdp = make_user('emptykhdp')
         make_khdp(empty_khdp, public_uuid='')
-        KhdpAccount.objects.filter(user=self.user).update(token_expiration=Decimal(-1))
         for args in ((), ('--old-only',)):
             with self.subTest(args=args):
                 output = run_failing(self, 'check_linked_accounts', *args)
-                self.assertIn('Problems (fix these before copying): 3', output)
+                self.assertIn('Problems (fix these before copying): 2', output)
                 self.assertIn(f"emptyorcid (user {empty_orcid.pk}): ORCID row can't be copied: "
                               "ORCID identifier is empty", output)
                 self.assertIn(f"emptykhdp (user {empty_khdp.pk}): KHDP row can't be copied: "
                               "KHDP identifier is empty", output)
-                self.assertIn(f"checkuser (user {self.user.pk}): KHDP row can't be copied: "
-                              "token expiry -1 is not a valid time", output)
 
     def test_reports_the_same_id_on_two_users(self):
         other = make_user('checkother')
@@ -402,13 +348,6 @@ class CheckTests(TestCase):
         cases = [
             ('ORCID rows differ in external_id', change(external_id=OTHER_ORCID_ID)),
             ('ORCID rows differ in linked_at', change(linked_at=LINKED_AT + datetime.timedelta(days=1))),
-            ('ORCID rows differ in access_token', change(access_token='other')),
-            ('ORCID rows differ in refresh_token', change(refresh_token=None)),
-            ('ORCID rows differ in token_type', change(token_type='mac')),
-            ('ORCID rows differ in token_scope', change(token_scope='/authenticate')),
-            ('ORCID rows differ in token_expires_at',
-             change(token_expires_at=EXPIRY_DATETIME + datetime.timedelta(seconds=2))),
-            ('ORCID rows differ in token_expires_at', change(token_expires_at=None)),
             ('ORCID rows differ in provider_data', change(provider_data={'name': 'Someone else'})),
             ('ORCID rows differ in provider_data',
              change(provider_data={'name': 'Ada Lovelace', 'access_token': 'x'})),
@@ -457,17 +396,16 @@ class RestoreTests(TestCase):
 
     def setUp(self):
         self.user = make_user('restoreuser')
-        make_orcid(self.user, token_expiration=Decimal('2242899965.166591'))
+        make_orcid(self.user)
         make_khdp(self.user)
         run('backfill_linked_accounts')
 
     def old_values(self, model):
         values = model.objects.filter(user=self.user).values()[0]
         del values['id']
-        expiration = values.pop('token_expiration')
-        return values, expiration
+        return values
 
-    def test_backfill_then_restore_gives_the_same_rows(self):
+    def test_backfill_then_restore_gives_the_same_rows_without_tokens(self):
         before = {model: self.old_values(model) for model in (Orcid, KhdpAccount)}
         Orcid.objects.filter(user=self.user).delete()
         KhdpAccount.objects.filter(user=self.user).delete()
@@ -475,13 +413,16 @@ class RestoreTests(TestCase):
         output = run('restore_linked_accounts')
 
         self.assertIn('Restored 2,', output)
-        for model, (values, expiration) in before.items():
+        # Tokens are not kept in LinkedAccount, so they come back as the old models' defaults.
+        no_tokens = {
+            Orcid: {'access_token': '', 'refresh_token': '', 'token_type': '', 'token_scope': '',
+                    'token_expiration': 0},
+            KhdpAccount: {'access_token': '', 'token_type': '', 'token_expiration': 0},
+        }
+        for model, values in before.items():
             with self.subTest(model=model.__name__):
-                restored_values, restored_expiration = self.old_values(model)
-                # All fields, including the original datetime_added.
-                self.assertEqual(restored_values, values)
-                # Expiry to the second (databases differ below that).
-                self.assertEqual(int(restored_expiration), int(expiration))
+                # All other fields, including the original datetime_added.
+                self.assertEqual(self.old_values(model), {**values, **no_tokens[model]})
         self.assertEqual(Orcid.objects.get(user=self.user).datetime_added, LINKED_AT)
         run('check_linked_accounts')
 
