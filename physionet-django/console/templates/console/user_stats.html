@@ -4,22 +4,16 @@
 {% block title %}Users metrics{% endblock %}
 
 {% block content %}
-<div data-metrics-start="{{ form.start_date.value|date:'Y-m-d'|default:form.start_date.value }}" data-metrics-end="{{ form.end_date.value|date:'Y-m-d'|default:form.end_date.value }}">
+<div class="metrics-headings" data-metrics-start="{{ form.start_date.value|date:'Y-m-d'|default:form.start_date.value }}" data-metrics-end="{{ form.end_date.value|date:'Y-m-d'|default:form.end_date.value }}">
 <div class="card mb-3">
-  <div class="card-header">Users{% include 'console/metrics_help.html' with title="Users" description=user_description %}</div>
-  <div class="card-body">
-    <p>Selected period: accounts by join date between the chosen dates. Current snapshot: active accounts by last login as of now.</p>
-    <noscript><p>{{ user_description }}</p></noscript>
-  </div>
+  <div class="card-header"><h1 class="h5 mb-0 d-inline">Who are PhysioNet's users?</h1>{% include 'console/metrics_help.html' with title="Who are PhysioNet's users?" description=user_description %}</div>
+  <noscript><div class="card-body"><p class="mb-0">{{ user_description }}</p></div></noscript>
 </div>
 
 <section id="users-period" aria-labelledby="users-period-heading">
   <div class="card mb-3">
     <div class="card-header"><h2 class="h5 mb-0" id="users-period-heading">Selected period</h2></div>
     <div class="card-body">
-      {% if record_dates.first %}
-      <p class="text-muted mb-2">Available records: {{ record_dates.first|date:"M j, Y" }} – {{ record_dates.last|date:"M j, Y" }}.{% include 'console/metrics_help.html' with title="Available records" description="First and latest join date of existing accounts, before applying filters. Updated every five minutes. The last-login snapshot is independent of this filter." %}</p>
-      {% else %}<p class="text-muted mb-2">No user accounts available.</p>{% endif %}
       {% include 'console/usage_period_filters.html' %}
     </div>
   </div>
@@ -35,7 +29,6 @@
   <div class="card mb-3">
     <div class="card-header"><h2 class="h5 mb-0 d-inline" id="users-snapshot-heading">{{ login_summary.title }}</h2>{% include 'console/metrics_help.html' with title=login_summary.title description=login_summary.description %}</div>
     <div class="card-body">
-      <p class="text-muted">Snapshot: {{ login_summary.snapshot|date:"M j, Y H:i" }}. {{ login_summary.total }} active accounts.</p>
       <div data-metrics-chart="{{ login_summary.id }}" data-title="{{ login_summary.title }}" data-label="{{ login_summary.title }}. Exact values are in the table below."></div>
       {{ login_summary.chart|json_script:login_summary.id }}
       {% include 'console/metrics_chart_downloads.html' with chart_id=login_summary.id csv_query='export=last-login' %}
@@ -49,6 +42,34 @@
     </div>
   </div>
 </section>
+{% endif %}
+
+{% if credentialed_profile %}
+{% with profile=credentialed_profile %}
+<section id="users-credentialed" aria-labelledby="users-credentialed-heading">
+  <div class="card mb-3">
+    <div class="card-header"><h2 class="h5 mb-0" id="users-credentialed-heading">Credentialed users</h2></div>
+    <div class="card-body"><p class="mb-0">Current snapshot of active accounts with approved credentialing, independent of the selected dates.</p></div>
+  </div>
+  <div class="card mb-3">
+    <div class="card-header"><h3 class="h5 mb-0 d-inline">{{ profile.title }}</h3>{% include 'console/metrics_help.html' with title=profile.title description=profile.description %}</div>
+    <div class="card-body">
+      <div class="row" role="list" aria-label="Credentialed users overview">
+        {% for tile in profile.tiles %}
+        <div class="col-12 col-sm-6 col-xl-4 mb-3" role="listitem">
+          <div class="metrics-overview-tile border rounded p-3 h-100">
+            <div class="metrics-overview-value">{{ tile.count|floatformat:"0g" }}</div>
+            <div class="mt-2">{{ tile.label }}</div>
+            {% if tile.note %}<small class="d-block text-muted mt-2">{{ tile.note }}</small>{% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% include 'console/user_profile_chart.html' with part=profile.sector %}
+    </div>
+  </div>
+</section>
+{% endwith %}
 {% endif %}
 </div>
 {% endblock %}

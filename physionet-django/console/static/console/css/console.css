@@ -610,3 +610,22 @@ html {
   flex-basis: 100%;
   margin-bottom: 0;
 }
+
+/* Metrics pages whose card titles all share the size and weight of section headings */
+.modern-ui .metrics-headings .card-header,
+.modern-ui .metrics-headings .card-header h1,
+.modern-ui .metrics-headings .card-header h2,
+.modern-ui .metrics-headings .card-header h3 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin-bottom: 0;
+}
+
+@media (min-width: 768px) {
+  .modern-ui .metrics-headings .card-header,
+  .modern-ui .metrics-headings .card-header h1,
+  .modern-ui .metrics-headings .card-header h2,
+  .modern-ui .metrics-headings .card-header h3 {
+    font-size: 2rem;
+  }
+}
