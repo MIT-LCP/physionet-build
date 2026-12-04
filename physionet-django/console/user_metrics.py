@@ -102,5 +102,7 @@ def last_login_summary(now=None):
         'rows': [[label, count, round(100 * count / total, 1) if total else None] for label, count in rows],
         'description': ('Current snapshot of active accounts, independent of the selected dates. PhysioNet keeps '
                         'only the latest login of each account, so this cannot show how many people logged in '
-                        'during past months. Logins in the future, from clock differences, count as within 30 days.'),
+                        'during past months. Logins in the future, from clock differences, count as within 30 days. '
+                        'Downloads with wget or other tools that send a username and password do not update the '
+                        'last login, so an account can download data without appearing as recently logged in.'),
     }
