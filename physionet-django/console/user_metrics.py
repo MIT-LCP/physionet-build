@@ -19,9 +19,9 @@ USER_DESCRIPTION = (
 
 USER_DATES_CACHE_KEY = 'console:users:record-dates:v1'
 
-# Most accounts last logged in over a year ago, so the older bands are split by year.
-LOGIN_BANDS = (('Within 30 days', 0, 30), ('30–89 days', 30, 90), ('90–364 days', 90, 365),
-               ('1–2 years', 365, 730), ('2–5 years', 730, 1826), ('5 years or more', 1826, None))
+# Most accounts last logged in over a year ago, so that group is split at five years.
+LOGIN_BANDS = (('Within 30 days', 0, 30), ('30 days to 1 year', 30, 365), ('1–5 years', 365, 1826),
+               ('5 years or more', 1826, None))
 
 
 def user_record_dates():

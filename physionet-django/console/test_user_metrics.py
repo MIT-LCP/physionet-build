@@ -63,8 +63,8 @@ class TestUserMetrics(TestCase):
         summary = last_login_summary(now)
         counts = {row[0]: row[1] for row in summary['rows']}
         self.assertEqual(counts['Within 30 days'], 2)
-        self.assertEqual(counts['1–2 years'], 1)
-        self.assertEqual(counts['2–5 years'], 0)
+        self.assertEqual(counts['30 days to 1 year'], 0)
+        self.assertEqual(counts['1–5 years'], 1)
         self.assertEqual(counts['5 years or more'], 1)
         self.assertEqual(summary['total'], User.objects.filter(is_active=True).count())
         # The chart labels carry the share, since the table is collapsed.
