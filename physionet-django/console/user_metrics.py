@@ -61,6 +61,9 @@ def user_trend(start_date, end_date):
     for series, color, marker in zip(report['chart']['series'],
                                      ('#2563eb', '#15803d', '#7c3aed'), ('circle', 'triangle', 'square')):
         series.update({'color': color, 'marker': marker})
+    # Single sign-on accounts stay in the table and CSV, but only enter the chart when there are any.
+    if not any(row[3] for row in rows):
+        report['chart']['series'] = report['chart']['series'][:2]
 
     total_report = trend_report(
         'users-total-monthly', 'Registered accounts by month',

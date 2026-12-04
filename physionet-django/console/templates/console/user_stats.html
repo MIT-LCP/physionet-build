@@ -17,9 +17,6 @@
   <div class="card mb-3">
     <div class="card-header"><h2 class="h5 mb-0" id="users-period-heading">Selected period</h2></div>
     <div class="card-body">
-      {% if record_dates.first %}
-      <p class="text-muted mb-2">Available records: {{ record_dates.first|date:"M j, Y" }} – {{ record_dates.last|date:"M j, Y" }}.{% include 'console/metrics_help.html' with title="Available records" description="First and latest join date of existing accounts, before applying filters. Updated every five minutes. The last-login snapshot is independent of this filter." %}</p>
-      {% else %}<p class="text-muted mb-2">No user accounts available.</p>{% endif %}
       {% include 'console/usage_period_filters.html' %}
     </div>
   </div>
@@ -35,7 +32,6 @@
   <div class="card mb-3">
     <div class="card-header"><h2 class="h5 mb-0 d-inline" id="users-snapshot-heading">{{ login_summary.title }}</h2>{% include 'console/metrics_help.html' with title=login_summary.title description=login_summary.description %}</div>
     <div class="card-body">
-      <p class="text-muted">Snapshot: {{ login_summary.snapshot|date:"M j, Y H:i" }}. {{ login_summary.total }} active accounts.</p>
       <div data-metrics-chart="{{ login_summary.id }}" data-title="{{ login_summary.title }}" data-label="{{ login_summary.title }}. Exact values are in the table below."></div>
       {{ login_summary.chart|json_script:login_summary.id }}
       {% include 'console/metrics_chart_downloads.html' with chart_id=login_summary.id csv_query='export=last-login' %}

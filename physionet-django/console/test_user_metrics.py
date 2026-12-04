@@ -46,6 +46,13 @@ class TestUserMetrics(TestCase):
         self.assertEqual(total_report['chart']['series'][0]['values'],
                          [self.existing + 2, self.existing + 2, self.existing + 3])
 
+    def test_single_sign_on_series_is_charted_only_when_there_are_accounts(self):
+        names = [series['name'] for series in user_trend(date(2020, 1, 1), date(2020, 2, 29))[0]['chart']['series']]
+        self.assertEqual(names, ['New accounts', 'Activated accounts'])
+        report, _ = user_trend(date(2020, 1, 1), date(2020, 3, 31))
+        self.assertEqual(report['chart']['series'][2]['name'], 'Single sign-on accounts')
+        self.assertEqual(report['chart']['series'][2]['values'], [0, 0, 1])
+
     def test_last_login_bands_cover_every_active_account(self):
         now = timezone.now()
         User.objects.update(last_login=None)
@@ -67,6 +74,9 @@ class TestUserMetrics(TestCase):
         self.assertContains(response, 'New user accounts by month')
         self.assertContains(response, 'Active accounts by last login')
         self.assertContains(response, 'data-chart-downloads-for="users-last-login"')
+        # The date inputs carry the bounds and the CSV keeps the snapshot time, so the page doesn't repeat them.
+        self.assertNotContains(response, 'Available records:')
+        self.assertNotContains(response, 'Snapshot:')
         rows = list(csv.reader(StringIO(self.client.get(url, {**dates, 'export': 'monthly'}).content.decode())))
         self.assertEqual(rows[1][:3], ['2020-01', '2', '1'])
         rows = list(csv.reader(StringIO(self.client.get(url, {**dates, 'export': 'total-monthly'}).content.decode())))
