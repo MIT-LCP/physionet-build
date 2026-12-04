@@ -4,12 +4,10 @@
 {% block title %}Users metrics{% endblock %}
 
 {% block content %}
-<div data-metrics-start="{{ form.start_date.value|date:'Y-m-d'|default:form.start_date.value }}" data-metrics-end="{{ form.end_date.value|date:'Y-m-d'|default:form.end_date.value }}">
+<div class="metrics-headings" data-metrics-start="{{ form.start_date.value|date:'Y-m-d'|default:form.start_date.value }}" data-metrics-end="{{ form.end_date.value|date:'Y-m-d'|default:form.end_date.value }}">
 <div class="card mb-3">
-  <div class="card-header">Users{% include 'console/metrics_help.html' with title="Users" description=user_description %}</div>
-  <div class="card-body">
-    <noscript><p>{{ user_description }}</p></noscript>
-  </div>
+  <div class="card-header"><h1 class="h5 mb-0 d-inline">Who are PhysioNet's users?</h1>{% include 'console/metrics_help.html' with title="Who are PhysioNet's users?" description=user_description %}</div>
+  <noscript><div class="card-body"><p class="mb-0">{{ user_description }}</p></div></noscript>
 </div>
 
 <section id="users-period" aria-labelledby="users-period-heading">
@@ -49,9 +47,12 @@
 {% if credentialed_profile %}
 {% with profile=credentialed_profile %}
 <section id="users-credentialed" aria-labelledby="users-credentialed-heading">
-  <h2 class="h4 mt-4 mb-3">Credentialed users</h2>
   <div class="card mb-3">
-    <div class="card-header"><h3 class="h5 mb-0 d-inline" id="users-credentialed-heading">{{ profile.title }}</h3>{% include 'console/metrics_help.html' with title=profile.title description=profile.description %}</div>
+    <div class="card-header"><h2 class="h5 mb-0" id="users-credentialed-heading">Credentialed users</h2></div>
+    <div class="card-body"><p class="mb-0">Current snapshot of active accounts with approved credentialing, independent of the selected dates.</p></div>
+  </div>
+  <div class="card mb-3">
+    <div class="card-header"><h3 class="h5 mb-0 d-inline">{{ profile.title }}</h3>{% include 'console/metrics_help.html' with title=profile.title description=profile.description %}</div>
     <div class="card-body">
       <div class="row" role="list" aria-label="Credentialed users overview">
         {% for tile in profile.tiles %}
