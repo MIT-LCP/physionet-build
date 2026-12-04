@@ -101,7 +101,7 @@ def last_login_summary(now=None):
     total = sum(count for _, count in rows)
     shares = [round(100 * count / total, 1) if total else None for _, count in rows]
     return {
-        'id': 'users-last-login', 'title': 'Active accounts by last login', 'snapshot': now, 'total': total,
+        'id': 'users-last-login', 'title': 'When did accounts last log in?', 'snapshot': now, 'total': total,
         'chart': {'type': 'horizontal-bar', 'integer': True, 'legend': False, 'row_height': 40,
                   'labels': [label if share is None else f'{label} ({share}%)'
                              for (label, _), share in zip(rows, shares)],

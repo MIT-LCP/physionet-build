@@ -78,7 +78,7 @@ class TestUserMetrics(TestCase):
         response = self.client.get(url, dates)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'New user accounts by month')
-        self.assertContains(response, 'Active accounts by last login')
+        self.assertContains(response, 'When did accounts last log in?')
         self.assertContains(response, 'data-chart-downloads-for="users-last-login"')
         # The date inputs carry the bounds and the CSV keeps the snapshot time, so the page doesn't repeat them.
         self.assertNotContains(response, 'Available records:')
