@@ -1,0 +1,17 @@
+{# Dated author-visible submission events, newest first #}
+{% for event in timeline_events %}
+  <li class="list-group-item"><div class="row"><div class="col-md-2">{{ event.datetime|date }}</div><div class="col-md-10">
+    {% if event.kind == 'created' %}The project was created.
+    {% elif event.kind == 'submission' %}<p>The project was submitted for review.</p>{% if event.comments %}<p>The submitting author included the following comments:</p><div class="editor-comments">{{ event.comments|linebreaks }}</div>{% endif %}
+    {% elif event.kind == 'editor_assignment' %}The project was assigned to an editor.{% if contact_email %} To contact the editor, email:<br>{{ contact_email }}{% endif %}
+    {% elif event.kind == 'resubmission' %}<p>The project was resubmitted for review.</p>{% if event.comments %}<p>The submitting author included the following comments:</p><div class="editor-comments">{{ event.comments|linebreaks }}</div>{% endif %}
+    {% elif event.kind == 'decision' %}{% if event.decision == 0 %}<p>The editor rejected the submission.</p>{% elif event.decision == 1 %}<p>The editor requested a resubmission with {{ event.revision_type|default:'revisions' }}.</p>{% elif event.decision == 2 %}<p>The editor accepted the submission.</p>{% endif %}<p>The editor comments regarding the submission are as follows:</p><div class="editor-comments">{{ event.comments|linebreaks }}</div>
+    {% elif event.kind == 'reedit' %}The editor reopened the submission for copyediting.
+    {% elif event.kind == 'copyedit_complete' %}<p>The editor finished copyediting the submission.</p>{% if event.made_changes %}<p>The editor comments regarding the changes made are as follows:</p><div class="editor-comments">{{ event.comments|linebreaks }}</div>{% else %}<p>No changes were made during the copyedit.</p>{% endif %}
+    {% elif event.kind == 'hold' %}<p>The editor placed the project on hold and included the following message:</p><div class="editor-comments">{{ event.message|linebreaks }}</div>
+    {% elif event.kind == 'author_approval' %}All authors approved the final project for publication.
+    {% elif event.kind == 'published' %}The project was published.
+    {% elif event.kind == 'archive' %}The project was archived.
+    {% endif %}
+  </div></div></li>
+{% endfor %}

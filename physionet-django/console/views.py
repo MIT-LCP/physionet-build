@@ -72,6 +72,7 @@ from project import forms as project_forms
 from project.models import (
     GCP,
     GCPLog,
+    HoldLog,
     AWS,
     AccessLog,
     AccessPolicy,
@@ -102,7 +103,10 @@ from project.models import (
 import project.tasks as project_tasks
 from project.utility import readable_size
 from project.validators import MAX_PROJECT_SLUG_LENGTH
-from project.views import get_file_forms, get_project_file_info, process_files_post
+from project.views import (
+    get_file_forms, get_project_file_info, process_files_post,
+    current_hold_log, submission_timeline_events,
+)
 from project.modelcomponents.activeproject import ArchiveReason
 from user.forms import AssociatedEmailChoiceForm
 from user.models import (
@@ -387,6 +391,7 @@ def project_on_hold(request, project_slug):
         project.place_on_hold()
         hold_message = request.POST.get('hold_message', '').strip()[:2000]
         if hold_message and not was_on_hold:
+            HoldLog.objects.create(project=project, message=hold_message)
             notification.project_on_hold_notify(request, project, hold_message, user)
             messages.success(request, f'Project "{project.title}" has been placed on hold and the authors have been notified.')
         else:
@@ -514,6 +519,8 @@ def submission_info_card_params(request,
     upload_agreement = getattr(project.submitting_author(), 'upload_agreement', None)
 
     edit_logs = project.edit_log_history()
+    copyedit_logs = project.copyedit_log_history()
+    hold_logs = project.hold_log_history()
     metadata_edit_logs = [
         edit_log for edit_log in edit_logs
         if (edit_log.metadata_snapshot or {}).get('sections')
@@ -547,6 +554,10 @@ def submission_info_card_params(request,
         'author_emails': author_emails,
         'storage_info': project.get_storage_info(force_calculate=force_calculate),
         'edit_logs': edit_logs,
+        'timeline_events': submission_timeline_events(
+            project, edit_logs, copyedit_logs, hold_logs,
+        ),
+        'current_hold_log': current_hold_log(project),
         'metadata_edit_logs': metadata_edit_logs,
         'latest_version': latest_version,
         'url_prefix': url_prefix,
@@ -1703,6 +1714,7 @@ def manage_published_project(request, project_slug, version):
 
     data_access = DataAccess.objects.filter(project=project)
     authors, author_emails, storage_info, edit_logs, copyedit_logs, latest_version = project.info_card()
+    hold_logs = project.hold_log_history()
     upload_agreement = getattr(project.submitting_author(), 'upload_agreement', None)
     deposit_terms_acceptances = DepositTermsAcceptance.for_project(project)
 
@@ -1727,6 +1739,9 @@ def manage_published_project(request, project_slug, version):
             'storage_info': storage_info,
             'edit_logs': edit_logs,
             'copyedit_logs': copyedit_logs,
+            'timeline_events': submission_timeline_events(
+                project, edit_logs, copyedit_logs, hold_logs,
+            ),
             'latest_version': latest_version,
             'published': True,
             'upload_agreement': upload_agreement,

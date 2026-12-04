@@ -32,7 +32,7 @@ from project.modelcomponents.metadata import (
     UploadedDocument,
 )
 from project.modelcomponents.publishedproject import PublishedProject
-from project.modelcomponents.submission import CopyeditLog, EditLog, RevisionType, SubmissionInfo
+from project.modelcomponents.submission import CopyeditLog, EditLog, HoldLog, RevisionType, SubmissionInfo
 from project.modelcomponents.unpublishedproject import UnpublishedProject
 from project.reference_citations import citation_problems
 import project.tasks as tasks
@@ -1176,13 +1176,16 @@ class ActiveProject(Metadata, UnpublishedProject, SubmissionInfo):
                     object_id=published_project.pk,
                 )
 
-                # Move the edit and copyedit logs
+                # Move the submission history logs
                 for edit_log in self.edit_logs.all():
                     edit_log.project = published_project
                     edit_log.save()
                 for copyedit_log in self.copyedit_logs.all():
                     copyedit_log.project = published_project
                     copyedit_log.save()
+                for hold_log in self.hold_logs.all():
+                    hold_log.project = published_project
+                    hold_log.save()
 
                 published_project.required_trainings.set(self.required_trainings.all())
 

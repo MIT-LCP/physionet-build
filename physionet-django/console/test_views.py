@@ -22,6 +22,7 @@ from django.utils import timezone
 from django.utils.formats import date_format
 from console.forms import CredentialReviewForm
 from console.views import snapshot_files, submission_file_changes
+from project.views import submission_timeline_events
 from project.modelcomponents.activeproject import ArchiveReason
 from events.models import EventAgreement
 from project.fields import SafeHTMLField
@@ -34,6 +35,7 @@ from project.models import (
     DUASignature,
     ExternalReview,
     Funding,
+    HoldLog,
     PublishedProject,
     Reference,
     ReviewerInvitation,
@@ -55,6 +57,49 @@ from physionet.models import FrontPageButton, Section, StaticPage
 from user.test_views import TestMixin, prevent_request_warnings
 
 LOGGER = logging.getLogger(__name__)
+
+
+class TestSubmissionTimeline(TestCase):
+    def test_hold_messages_are_ordered_with_revisions(self):
+        created = timezone.now()
+        project = SimpleNamespace(
+            creation_datetime=created,
+            submission_datetime=created + datetime.timedelta(minutes=1),
+            author_comments='',
+            editor_assignment_datetime=None,
+            author_approval_datetime=None,
+            archive_datetime=None,
+        )
+        revision_request = SimpleNamespace(
+            is_resubmission=False,
+            submission_datetime=created + datetime.timedelta(minutes=1),
+            decision_datetime=created + datetime.timedelta(minutes=2),
+            decision=1,
+            revision_type=RevisionType.MAJOR,
+            editor_comments='Please revise.',
+            get_revision_type_display=lambda: 'Major revisions',
+        )
+        hold = SimpleNamespace(
+            created_datetime=created + datetime.timedelta(minutes=3),
+            message='We need to verify the data-use agreement.',
+        )
+        resubmission = SimpleNamespace(
+            is_resubmission=True,
+            submission_datetime=created + datetime.timedelta(minutes=4),
+            decision_datetime=None,
+            revision_type=None,
+            author_comments='The agreement is attached.',
+            get_revision_type_display=lambda: '',
+        )
+
+        events = submission_timeline_events(
+            project, [revision_request, resubmission], [], [hold],
+        )
+
+        self.assertEqual(
+            [event['kind'] for event in events],
+            ['resubmission', 'hold', 'decision', 'submission', 'created'],
+        )
 
 
 class TestCopyeditHTMLNormalization(TestCase):
@@ -901,6 +946,10 @@ class TestState(TestMixin):
         project = ActiveProject.objects.get(title='MIT-BIH Arrhythmia Database')
         project_slug = project.slug
         custom_slug = 'mitbih'
+        HoldLog.objects.create(
+            project=project,
+            message='The publication review was briefly on hold.',
+        )
 
         # Add a funding source without changing the approved content.
         # New versions already carry funding over from the previous version.
@@ -974,6 +1023,9 @@ class TestState(TestMixin):
         project = PublishedProject.objects.get(slug=custom_slug,
                                                version=project.version)
         self.assertEqual(project.submission_slug, project_slug)
+        self.assertTrue(project.hold_logs.filter(
+            message='The publication review was briefly on hold.',
+        ).exists())
         published_affiliation = project.authors.get(
             user__username='rgmark'
         ).affiliations.first()
@@ -989,6 +1041,7 @@ class TestState(TestMixin):
             'manage_published_project', args=(project.slug, project.version)))
         self.assertContains(response, 'Upload Agreement:')
         self.assertContains(response, agreement.selected_data_types()[0])
+        self.assertContains(response, 'The publication review was briefly on hold.')
 
         self.assertEqual(
             [(f.funder_name, f.funder_identifier, f.award_number)
@@ -1020,6 +1073,7 @@ class TestState(TestMixin):
         response = self.client.get(reverse('published_submission_history',
             args=(project.slug, project.version,)))
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'The publication review was briefly on hold.')
 
         # The internal links should now point to published files
         self.assertNotIn('href="{}"'.format(active_file_url),
@@ -2270,12 +2324,27 @@ class TestOnHold(TestMixin):
 
         project.refresh_from_db()
         self.assertTrue(project.is_on_hold)
+        self.assertTrue(project.hold_logs.filter(
+            message='We need to verify the data-use agreement.',
+        ).exists())
         self.assertEqual(len(mail.outbox), len(author_users))
         self.assertTrue(all('Project placed on hold' in message.subject for message in mail.outbox))
         self.assertTrue(all('verify the data-use agreement' in message.body for message in mail.outbox))
         for author_user in author_users:
             self.assertTrue(author_user.notifications.filter(
                 message=f'Project placed on hold: {project.title}').exists())
+
+        self.client.force_login(author_users[0])
+        response = self.client.get(reverse('project_submission', args=(project.slug,)))
+        self.assertContains(response, 'The project is on hold.')
+        self.assertContains(response, 'The editor placed the project on hold')
+        self.assertContains(response, 'We need to verify the data-use agreement.')
+
+        self.client.login(username=self.ADMIN_USER, password=self.ADMIN_PASSWORD)
+        response = self.client.get(reverse('submission_info', args=(project.slug,)))
+        self.assertContains(response, 'The project is on hold.')
+        self.assertContains(response, 'The editor placed the project on hold')
+        self.assertContains(response, 'We need to verify the data-use agreement.')
 
     def test_place_on_hold_without_message_does_not_notify_authors(self):
         """The existing silent hold action remains available."""
@@ -2290,7 +2359,12 @@ class TestOnHold(TestMixin):
 
         project.refresh_from_db()
         self.assertTrue(project.is_on_hold)
+        self.assertFalse(project.hold_logs.exists())
         self.assertEqual(mail.outbox, [])
+
+        self.client.force_login(project.submitting_author().user)
+        response = self.client.get(reverse('project_submission', args=(project.slug,)))
+        self.assertNotContains(response, 'The project is on hold.')
 
     def test_hold_modal_is_available_on_project_lists(self):
         """Both project lists provide the optional author-message modal."""
