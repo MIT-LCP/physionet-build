@@ -5376,6 +5376,23 @@ def _account_age_pie(section, start, end, empty_label=None):
         section['pie_chart']['empty_label'] = empty_label
 
 
+def _period_bar_chart(section, start, end, limit=None, other_label='Other'):
+    """Chart the period totals of the rows with information, before the table is paginated."""
+    rows = section['rows']
+    if limit and len(rows) > limit:
+        rows = rows[:limit] + [{'label': f'{other_label} ({len(rows) - limit})',
+                                'count': sum(row['count'] for row in rows[limit:])}]
+    section['period_chart_id'] = f"usage-{section['key']}-period"
+    section['period_chart_query'] = _export_query(start, end, f"{section['key']}-period")
+    section['period_chart'] = {
+        'type': 'horizontal-bar', 'integer': True, 'legend': False,
+        'row_height': 40, 'label_wrap': 44, 'label_font_size': 12, 'label_line_height': 14,
+        'labels': [row['label'] for row in rows],
+        'series': [{'name': section['count_header'], 'values': [row['count'] for row in rows],
+                    'color': '#2563eb'}],
+    }
+
+
 def _approved_country_group(section, start, end):
     """Report viewers without an approved application beside the country table, not inside it."""
     no_approval = sum(row['count'] for row in section['unavailable_rows']
@@ -5423,8 +5440,9 @@ def usage_stats(request):
         trends = usage_dataset_trends(start, end, usage_trend, rankings('top_datasets'), rankings('versions'))
         key = 'versions' if export == 'versions-monthly' else 'datasets'
         return usage_trends_csv(trends[key], f'usage-{key}-monthly-stats.csv')
-    if export == 'account-age':
-        return _sections_csv([by_key['account_age']], start, end, 'usage-account-age-stats.csv')
+    if export in ('category-period', 'country-period', 'top_datasets-period', 'versions-period'):
+        key = export.removesuffix('-period')
+        return _sections_csv([by_key[key]], start, end, f'usage-{key}-period-stats.csv')
     if export == 'csv':
         return _sections_csv(sections, start, end, 'usage-stats.csv')
 
@@ -5446,13 +5464,17 @@ def usage_stats(request):
             section['display_title'] = (
                 'Top 10 dataset versions by unique registered viewers' if key == 'versions'
                 else 'Top 10 datasets by unique registered viewers')
-        if key == 'account_age':
-            _account_age_pie(section, start, end)
+            _period_bar_chart(section, start, end)
         if key == 'category':
             section['category_trend'] = usage_category_trend(start, end, usage_trend, demographics)
             section['category_export_query'] = _export_query(start, end, 'category-monthly')
         if section['has_coverage']:
             _split_coverage(section)
+        if key in ('category', 'country'):
+            if key == 'country':
+                _period_bar_chart(section, start, end, limit=10, other_label='Other countries')
+            else:
+                _period_bar_chart(section, start, end)
         if key == 'country':
             section['country_trend'] = usage_country_trends(start, end, usage_trend, demographics)
             section['country_trend_query'] = _export_query(start, end, 'country-monthly')

@@ -306,6 +306,14 @@ class TestUsageMetrics(MetricsTestCase):
             self.assertEqual(countries['rows'][-1], {
                 'label': 'Other countries (2)', 'count': 3, 'percentage': 3.61, 'available_percentage': 3.85})
             self.assertEqual(sum(row['count'] for row in countries['rows']), 78)
+            chart = countries['period_chart']
+            self.assertEqual(chart['labels'], [f'Country {i}' for i in range(10)] + ['Other countries (2)'])
+            self.assertEqual(sum(chart['series'][0]['values']), 78)
+            # The chart line uses the same approved-application denominator as the country table.
+            self.assertNotContains(page, '78 / 83 registered viewers')
+            self.assertContains(page, 'Each viewer is counted once over the whole period. Country information '
+                                      'available for\n        78 / 78 viewers with an approved application')
+            self.assertContains(page, 'title="Includes all rows, including those not shown in the chart"')
             self.assertEqual(countries['unavailable_rows'], [])
             self.assertEqual(countries['without_approval']['total'], 5)
             self.assertEqual(countries['approved_group_total'], 78)
@@ -316,6 +324,8 @@ class TestUsageMetrics(MetricsTestCase):
             full = self.client.get(url, {**params, 'show_all_countries': 1})
             all_countries, all_versions = full.context['sections']
             self.assertEqual(all_countries['page'].paginator.count, 12)
+            # The chart keeps the period totals while the table is paginated.
+            self.assertEqual(all_countries['period_chart'], chart)
             self.assertEqual(len(all_versions['rows']), 10)
             self.assertNotIn('page', all_versions)
             collapsed_query = parse_qs(urlsplit(all_countries['toggle_url']).query)
@@ -325,6 +335,37 @@ class TestUsageMetrics(MetricsTestCase):
             self.assertEqual(len(rows), 38)
             self.assertFalse(any(row['Metric'].startswith('Other countries') for row in rows))
             self.assertTrue(any(row['Metric'] == 'No approved credential application' for row in rows))
+
+    def test_category_period_chart_shows_viewers_with_information_and_exports_period_totals(self):
+        self.client.force_login(self.admin)
+        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+        page = self.client.get(reverse('usage_stats'), params)
+        category = next(section for section in page.context['sections'] if section['key'] == 'category')
+        self.assertEqual(category['period_chart']['labels'], ['Industry Researcher'])
+        self.assertEqual(category['period_chart']['series'][0]['values'], [1])
+        self.assertContains(page, 'Total for the selected period')
+        self.assertContains(page, 'id="usage-category-period"')
+
+        exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'category-period'})
+        self.assertEqual(exported['Content-Disposition'], 'attachment; filename="usage-category-period-stats.csv"')
+        rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(exported.content.decode()))}
+        self.assertEqual(rows, {'Industry Researcher': '1', 'No approved credential application': '1'})
+
+    def test_dataset_period_charts_rank_the_top_10_and_export_period_totals(self):
+        self.client.force_login(self.admin)
+        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+        page = self.client.get(reverse('usage_stats'), params)
+        by_key = {section['key']: section for section in page.context['sections']}
+        datasets = by_key['top_datasets']['period_chart']
+        self.assertEqual(datasets['labels'], [self.dataset.slug])
+        self.assertEqual(datasets['series'][0]['values'], [2])
+        versions = by_key['versions']
+        self.assertEqual(versions['period_chart']['labels'], [row['label'] for row in versions['rows']])
+        self.assertContains(page, "the bars don't add up to the total number of viewers")
+
+        exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'top_datasets-period'})
+        rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(exported.content.decode()))}
+        self.assertEqual(rows, {self.dataset.slug: '2'})
 
     def test_usage_overview_includes_approved_viewer_percentage_without_extra_column(self):
         self.client.force_login(self.admin)

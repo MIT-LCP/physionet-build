@@ -57,5 +57,6 @@ class TestUsageAvailability(MetricsTestCase):
             self.assertContains(response, 'Start date cannot be before the first available record', status_code=400)
         valid = self.client.get(url, {'start_date': '2020-06-15', 'end_date': '2020-12-31'})
         self.assertEqual(valid.status_code, 200)
-        self.assertContains(valid, 'Available records:')
+        # The date inputs carry the bounds, so the page doesn't repeat them.
+        self.assertNotContains(valid, 'Available records:')
         self.assertContains(valid, 'min="2020-06-15"')
