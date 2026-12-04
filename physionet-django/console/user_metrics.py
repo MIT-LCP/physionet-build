@@ -19,8 +19,9 @@ USER_DESCRIPTION = (
 
 USER_DATES_CACHE_KEY = 'console:users:record-dates:v1'
 
+# Most accounts last logged in over a year ago, so the older bands are split by year.
 LOGIN_BANDS = (('Within 30 days', 0, 30), ('30–89 days', 30, 90), ('90–364 days', 90, 365),
-               ('365 days or more', 365, None))
+               ('1–2 years', 365, 730), ('2–5 years', 730, 1826), ('5 years or more', 1826, None))
 
 
 def user_record_dates():
@@ -93,13 +94,15 @@ def last_login_summary(now=None):
     rows = [[label, counts[f'band_{index}']] for index, (label, _, _) in enumerate(LOGIN_BANDS)]
     rows.append(['Never logged in', counts['never']])
     total = sum(count for _, count in rows)
+    shares = [round(100 * count / total, 1) if total else None for _, count in rows]
     return {
         'id': 'users-last-login', 'title': 'Active accounts by last login', 'snapshot': now, 'total': total,
         'chart': {'type': 'horizontal-bar', 'integer': True, 'legend': False, 'row_height': 40,
-                  'labels': [label for label, _ in rows],
+                  'labels': [label if share is None else f'{label} ({share}%)'
+                             for (label, _), share in zip(rows, shares)],
                   'series': [{'name': 'Active accounts', 'values': [count for _, count in rows], 'color': '#2563eb'}]},
         'headers': ['Last login', 'Accounts', 'Share (%)'],
-        'rows': [[label, count, round(100 * count / total, 1) if total else None] for label, count in rows],
+        'rows': [[label, count, share] for (label, count), share in zip(rows, shares)],
         'description': ('Current snapshot of active accounts, independent of the selected dates. PhysioNet keeps '
                         'only the latest login of each account, so this cannot show how many people logged in '
                         'during past months. Logins in the future, from clock differences, count as within 30 days. '
