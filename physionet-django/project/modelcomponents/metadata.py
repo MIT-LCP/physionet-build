@@ -477,7 +477,8 @@ class Metadata(models.Model):
         citation_format [string]:
             string containing the desired citation style
         """
-        authors = self.authors.all().order_by('display_order')
+        # Sorted in Python, so authors prefetched with the project aren't queried again
+        authors = sorted(self.authors.all(), key=lambda author: author.display_order)
 
         if self.is_published():
 
