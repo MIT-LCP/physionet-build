@@ -6,6 +6,7 @@ from django.conf.urls import include
 from django.contrib import admin
 from django.http import HttpResponse
 from django.urls import path
+from django.views.generic import RedirectView
 from oauth2_provider.views import ConnectDiscoveryInfoView
 from physionet import views
 
@@ -55,9 +56,9 @@ urlpatterns = [
     # path('404.html', views.error_404, name='error_404'),
     # path('500.html', views.error_500, name='error_500'),
 
-    # temporary content overview pages
-    path('about/content/', views.content_overview,
-        name='content_overview'),
+    # The old content overview page was replaced by the search page; keep
+    # the URL working for existing links.
+    path('about/content/', RedirectView.as_view(pattern_name='content_index', permanent=True)),
     path('about/database/', views.database_overview,
         name='database_overview'),
     path('about/software/', views.software_overview,
