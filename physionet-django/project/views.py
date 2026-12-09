@@ -1583,6 +1583,60 @@ def check_integrity(request, project_slug, **kwargs):
     })
 
 
+def submission_timeline_events(project, edit_logs, copyedit_logs, hold_logs):
+    """Return every dated, author-visible submission event newest first."""
+    events = []
+
+    def add(kind, event_datetime, **details):
+        if event_datetime:
+            events.append({'kind': kind, 'datetime': event_datetime, **details})
+
+    add('created', project.creation_datetime)
+    add('submission', project.submission_datetime, comments=project.author_comments)
+    add('editor_assignment', project.editor_assignment_datetime)
+    add('author_approval', project.author_approval_datetime)
+    add('archive', getattr(project, 'archive_datetime', None))
+    add('published', getattr(project, 'publish_datetime', None))
+
+    for edit_log in edit_logs:
+        if edit_log.is_resubmission:
+            add('resubmission', edit_log.submission_datetime, comments=edit_log.author_comments)
+        if edit_log.decision_datetime:
+            add(
+                'decision', edit_log.decision_datetime,
+                decision=edit_log.decision,
+                comments=edit_log.editor_comments,
+                revision_type=(
+                    edit_log.get_revision_type_display().lower()
+                    if edit_log.revision_type else ''
+                ),
+            )
+
+    for copyedit_log in copyedit_logs:
+        if copyedit_log.is_reedit:
+            add('reedit', copyedit_log.start_datetime)
+        if copyedit_log.complete_datetime:
+            add(
+                'copyedit_complete', copyedit_log.complete_datetime,
+                made_changes=copyedit_log.made_changes,
+                comments=copyedit_log.changelog_summary,
+            )
+
+    for hold_log in hold_logs:
+        add('hold', hold_log.created_datetime, message=hold_log.message)
+
+    return sorted(events, key=lambda event: event['datetime'], reverse=True)
+
+
+def current_hold_log(project):
+    """Return the message sent for the current hold period, if any."""
+    if not project.is_on_hold or not project.on_hold_datetime:
+        return None
+    return project.hold_logs.filter(
+        created_datetime__gte=project.on_hold_datetime,
+    ).order_by('-created_datetime').first()
+
+
 @project_auth(auth_mode=0)
 def project_submission(request, project_slug, **kwargs):
     """
@@ -1732,6 +1786,7 @@ def project_submission(request, project_slug, **kwargs):
     if project.under_submission():
         edit_logs = project.edit_log_history()
         copyedit_logs = project.copyedit_log_history()
+        hold_logs = project.hold_log_history()
         for e in edit_logs:
             e.set_quality_assurance_results()
         # Awaiting authors
@@ -1742,7 +1797,11 @@ def project_submission(request, project_slug, **kwargs):
                 if user == a.user and not a.approval_datetime:
                     awaiting_user_approval = True
     else:
-        edit_logs, copyedit_logs = None, None
+        edit_logs, copyedit_logs, hold_logs = None, None, None
+
+    timeline_events = submission_timeline_events(
+        project, edit_logs or (), copyedit_logs or (), hold_logs or (),
+    )
 
     return render(
         request,
@@ -1754,6 +1813,9 @@ def project_submission(request, project_slug, **kwargs):
             "author_comments_form": author_comments_form,
             "edit_logs": edit_logs,
             "copyedit_logs": copyedit_logs,
+            "hold_logs": hold_logs,
+            "current_hold_log": current_hold_log(project),
+            "timeline_events": timeline_events,
             "awaiting_user_approval": awaiting_user_approval,
             "contact_email": project.editor_contact_email,
             "deposit_terms_url": settings.DEPOSIT_TERMS_URL if deposit_terms_enabled() else None,
@@ -2022,10 +2084,13 @@ def archived_submission_history(request, project_slug):
     for e in edit_logs:
         e.set_quality_assurance_results()
     copyedit_logs = project.copyedit_log_history()
+    hold_logs = project.hold_log_history()
+    timeline_events = submission_timeline_events(project, edit_logs, copyedit_logs, hold_logs)
 
     return render(request, 'project/archived_submission_history.html',
                   {'project': project, 'edit_logs': edit_logs,
-                   'copyedit_logs': copyedit_logs})
+                   'copyedit_logs': copyedit_logs, 'hold_logs': hold_logs,
+                   'timeline_events': timeline_events})
 
 
 def published_versions(request, project_slug):
@@ -2070,10 +2135,14 @@ def published_submission_history(request, project_slug, version):
     for e in edit_logs:
         e.set_quality_assurance_results()
     copyedit_logs = project.copyedit_log_history()
+    hold_logs = project.hold_log_history()
+    timeline_events = submission_timeline_events(project, edit_logs, copyedit_logs, hold_logs)
 
     return render(request, 'project/published_submission_history.html',
                   {'project': project, 'edit_logs': edit_logs,
-                   'copyedit_logs': copyedit_logs, 'published': True})
+                   'copyedit_logs': copyedit_logs, 'hold_logs': hold_logs,
+                   'timeline_events': timeline_events,
+                   'published': True})
 
 
 def published_files_panel(request, project_slug, version):

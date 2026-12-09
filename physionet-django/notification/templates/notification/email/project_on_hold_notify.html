@@ -1,0 +1,14 @@
+{% load i18n %}{% autoescape off %}{% filter wordwrap:70 %}
+{{ project_info }}
+
+Dear {{ name }},
+
+Your project "{{ project.title }}" has been placed on hold.
+
+Message from the editorial team:
+{{ hold_message }}
+
+{{ signature }}
+
+{{ footer }}
+{% endfilter %}{% endautoescape %}
