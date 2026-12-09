@@ -648,8 +648,8 @@ def submission_info(request, project_slug):
             notification.editor_reassigned_notify(project, user, previous_editor)
             messages.success(request, 'The editor has been reassigned')
             LOGGER.info("The editor for the project {0} has been reassigned from "
-                        "{1} to {2}".format(project, user,
-                                            reassign_editor_form.cleaned_data['editor']))
+                        "{1} to {2} by {3}".format(
+                            project, previous_editor, project.editor, user))
         else:
             messages.error(request, 'Invalid submission. See errors below.')
     elif (

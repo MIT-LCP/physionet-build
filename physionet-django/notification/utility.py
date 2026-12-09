@@ -414,6 +414,7 @@ def editor_reassigned_notify(project, assigner, previous_editor):
         'notification/email/editor_reassigned_notify.html', {
             'project': project,
             'editor': previous_editor.get_full_name(),
+            'assigner_is_previous_editor': assigner == previous_editor,
             'signature': settings.EMAIL_SIGNATURE,
             'user': assigner.get_full_name(),
             'project_info': email_project_info(project),

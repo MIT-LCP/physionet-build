@@ -585,7 +585,8 @@ class TestState(TestMixin):
         )
         self.assertEqual(mail.outbox[1].to, [editor1.email])
         self.assertIn(
-            'reassigned this project to another handling editor',
+            'You have reassigned this project to {0} as handling editor'.format(
+                editor2.get_full_name()),
             ' '.join(mail.outbox[1].body.split()),
         )
 
@@ -604,15 +605,26 @@ class TestState(TestMixin):
         self.assertContains(response, 'id="reassign-tab"')
 
         mail.outbox.clear()
-        self.client.post(url, data={
-            'reassign_editor': '',
-            'editor': new_editor.id,
-        })
+        with self.assertLogs('console.views', level='INFO') as logs:
+            self.client.post(url, data={
+                'reassign_editor': '',
+                'editor': new_editor.id,
+            })
         project.refresh_from_db()
         self.assertEqual(project.editor, new_editor)
         self.assertEqual(len(mail.outbox), 2)
         self.assertEqual(mail.outbox[0].to, [new_editor.email])
         self.assertEqual(mail.outbox[1].to, [previous_editor.email])
+        self.assertIn(
+            '{0} has reassigned this project to {1} as handling editor'.format(
+                managing_editor.get_full_name(), new_editor.get_full_name()),
+            ' '.join(mail.outbox[1].body.split()),
+        )
+        self.assertIn(
+            'reassigned from {0} to {1} by {2}'.format(
+                previous_editor, new_editor, managing_editor),
+            logs.output[0],
+        )
 
     def test_managing_editor_cannot_reassign_unassigned_project(self):
         project = ActiveProject.objects.get(title='MIT-BIH Arrhythmia Database')
