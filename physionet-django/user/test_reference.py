@@ -238,7 +238,7 @@ class CredentialReferenceAccountTests(TestCase):
                     response = self.client.get(url)
                     self.assertContains(response, 'your response is not needed')
                     # The reference isn't told how the application was decided.
-                    self.assertNotContains(response, 'reject')
+                    self.assertNotIn('reject', response.content.decode().lower())
                     response = self.client.post(url, self.response_data)
                     self.assertContains(response, 'Reference request closed')
         self.application.refresh_from_db()
