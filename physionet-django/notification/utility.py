@@ -407,7 +407,7 @@ def project_on_hold_notify(request, project, hold_message, actor):
     for author in project.authors.all():
         create_notification(
             recipient=author.user,
-            notification_type=NotificationType.EDITOR_DECISION,
+            notification_type=NotificationType.PROJECT_HOLD,
             message=subject,
             url=reverse('project_submission', args=(project.slug,)),
             actor=actor,

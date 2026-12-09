@@ -23,6 +23,7 @@ from django.utils.formats import date_format
 from console.forms import CredentialReviewForm
 from console.views import snapshot_files, submission_file_changes
 from events.models import EventAgreement
+from notification.models import NotificationType
 from project.fields import SafeHTMLField
 from project.modelcomponents.activeproject import ArchiveConflictError, ArchiveReason
 from project.modelcomponents.coreproject import exists_project_slug
@@ -2356,13 +2357,16 @@ class TestOnHold(TestMixin):
         self.assertTrue(project.is_on_hold)
         self.assertTrue(project.hold_logs.filter(
             message='We need to verify the data-use agreement.',
+            created_by=User.objects.get(username=self.EDITOR_USER),
         ).exists())
         self.assertEqual(len(mail.outbox), len(author_users))
         self.assertTrue(all('Project placed on hold' in message.subject for message in mail.outbox))
         self.assertTrue(all('verify the data-use agreement' in message.body for message in mail.outbox))
         for author_user in author_users:
             self.assertTrue(author_user.notifications.filter(
-                message=f'Project placed on hold: {project.title}').exists())
+                message=f'Project placed on hold: {project.title}',
+                notification_type=NotificationType.PROJECT_HOLD,
+            ).exists())
 
         self.client.force_login(author_users[0])
         response = self.client.get(reverse('project_submission', args=(project.slug,)))
@@ -2395,6 +2399,47 @@ class TestOnHold(TestMixin):
         self.client.force_login(project.submitting_author().user)
         response = self.client.get(reverse('project_submission', args=(project.slug,)))
         self.assertNotContains(response, 'The project is on hold.')
+
+    def test_hold_notice_does_not_hide_author_actions(self):
+        """A hold message is displayed in addition to the current status."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+        author = project.submitting_author().user
+
+        project.submission_status = SubmissionStatus.NEEDS_APPROVAL
+        project.save(update_fields=['submission_status'])
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        self.client.post(reverse('project_on_hold', args=(project.slug,)), data={
+            'place_on_hold': '',
+            'hold_message': 'Please wait while we verify the files.',
+        })
+
+        self.client.force_login(author)
+        response = self.client.get(reverse('project_submission', args=(project.slug,)))
+        self.assertContains(response, 'The project is on hold.')
+        self.assertContains(response, 'Waiting for all authors to approve the final project.')
+        self.assertContains(response, 'View Project Preview')
+        self.assertContains(response, 'Approve Publication')
+
+        project.refresh_from_db()
+        project.remove_from_hold()
+        project.refresh_from_db()
+        self.assertFalse(project.is_on_hold)
+        project.submission_status = SubmissionStatus.NEEDS_RESUBMISSION
+        project.save(update_fields=['submission_status'])
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        self.client.post(reverse('project_on_hold', args=(project.slug,)), data={
+            'place_on_hold': '',
+            'hold_message': 'Please wait while we verify the files.',
+        })
+
+        project.refresh_from_db()
+        self.assertTrue(project.is_on_hold)
+        self.assertEqual(project.hold_logs.count(), 2)
+        self.client.force_login(author)
+        response = self.client.get(reverse('project_submission', args=(project.slug,)))
+        self.assertContains(response, 'The project is on hold.')
+        self.assertContains(response, 'Waiting for the submitting author to make revisions and resubmit.')
+        self.assertContains(response, 'Resubmit Project')
 
     def test_hold_modal_is_available_on_project_lists(self):
         """Both project lists provide the optional author-message modal."""

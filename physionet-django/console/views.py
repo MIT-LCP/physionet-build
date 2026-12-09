@@ -393,7 +393,11 @@ def project_on_hold(request, project_slug):
         project.place_on_hold()
         hold_message = request.POST.get('hold_message', '').strip()[:2000]
         if hold_message and not was_on_hold:
-            HoldLog.objects.create(project=project, message=hold_message)
+            HoldLog.objects.create(
+                project=project,
+                message=hold_message,
+                created_by=user,
+            )
             notification.project_on_hold_notify(request, project, hold_message, user)
             messages.success(
                 request,
