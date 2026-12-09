@@ -156,7 +156,7 @@ def credentialed_profile():
     countries, courses_labels = dict(COUNTRIES), dict(CredentialApplication.COURSE_CATEGORIES)
     categories, category_known, category_missing = _profile_rows(users, 'credential_category', labels)
     country_rows, country_known, country_missing = _profile_rows(users, 'credential_country', countries)
-    courses, _, _ = _profile_rows(users, 'credential_course', courses_labels)
+    courses, _, course_missing = _profile_rows(users, 'credential_course', courses_labels)
     outside_us = country_known - sum(row[1] for row in country_rows if row[0] == str(countries['US']))
     sector_of = {str(labels[code]): sector for code, sector in SECTOR_BY_CATEGORY.items()}
     sector_counts = Counter()
@@ -183,7 +183,8 @@ def credentialed_profile():
                  + [['Researcher category', 'Missing or unrecognized', category_missing, None]]
                  + [['Country', *row] for row in country_rows]
                  + [['Country', 'Missing or unrecognized', country_missing, None]]
-                 + [['Course use', *row] for row in courses]),
+                 + [['Course use', *row] for row in courses]
+                 + [['Course use', 'Missing or unrecognized', course_missing, None]]),
         'description': ('Current snapshot of active accounts with approved credentialing, independent of the '
                         'selected dates. Researcher category, institutional country and course use are '
                         'self-reported in the latest approved credential application, so credentialed users '

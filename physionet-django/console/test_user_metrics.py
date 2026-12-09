@@ -155,6 +155,7 @@ class TestUserMetrics(TestCase):
         self.assertIn(['Researcher category', 'Missing or unrecognized', '1', ''], rows)
         self.assertIn(['Researcher category', 'Student', '2', '66.7'], rows)
         self.assertIn(['Sector', 'Academia', '2', '66.7'], rows)
+        self.assertIn(['Course use', 'Missing or unrecognized', '1', ''], rows)
 
     def test_every_researcher_category_has_a_sector(self):
         from console.user_metrics import SECTOR_BY_CATEGORY, SECTORS

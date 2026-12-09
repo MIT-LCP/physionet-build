@@ -611,21 +611,18 @@ html {
   margin-bottom: 0;
 }
 
-/* Metrics pages whose card titles all share the size and weight of section headings */
+/* Metrics pages: card titles share the section heading size and weight, below the global h2 desktop size.
+   Questions nested in a section (h3) are a step smaller. */
 .modern-ui .metrics-headings .card-header,
 .modern-ui .metrics-headings .card-header h1,
-.modern-ui .metrics-headings .card-header h2,
-.modern-ui .metrics-headings .card-header h3 {
+.modern-ui .metrics-headings .card-header h2 {
   font-size: 1.25rem;
   font-weight: 600;
   margin-bottom: 0;
 }
 
-@media (min-width: 768px) {
-  .modern-ui .metrics-headings .card-header,
-  .modern-ui .metrics-headings .card-header h1,
-  .modern-ui .metrics-headings .card-header h2,
-  .modern-ui .metrics-headings .card-header h3 {
-    font-size: 2rem;
-  }
+.modern-ui .metrics-headings .card-header h3 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin-bottom: 0;
 }
