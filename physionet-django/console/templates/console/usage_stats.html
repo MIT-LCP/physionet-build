@@ -4,9 +4,9 @@
 {% block title %}{{ report_title }} metrics{% endblock %}
 
 {% block content %}
-<div data-metrics-start="{{ usage_trend.start_date|date:'Y-m-d' }}" data-metrics-end="{{ usage_trend.end_date|date:'Y-m-d' }}">
+<div class="metrics-headings" data-metrics-start="{{ usage_trend.start_date|date:'Y-m-d' }}" data-metrics-end="{{ usage_trend.end_date|date:'Y-m-d' }}">
 <div class="card mb-3">
-  <div class="card-header">{{ report_title }}{% include 'console/metrics_help.html' with title=report_title description=report_description %}</div>
+  <div class="card-header"><h1 class="h5 mb-0 d-inline">{{ report_title }}</h1>{% include 'console/metrics_help.html' with title=report_title description=report_description %}</div>
   <div class="card-body">
 
     {% include 'console/usage_period_filters.html' %}

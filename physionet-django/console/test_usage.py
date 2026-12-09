@@ -345,6 +345,8 @@ class TestUsageMetrics(MetricsTestCase):
         self.assertEqual(category['period_chart']['series'][0]['values'], [1])
         self.assertContains(page, 'Total for the selected period')
         self.assertContains(page, 'id="usage-category-period"')
+        # Card titles share the metrics heading style used on the users page.
+        self.assertContains(page, '<div class="metrics-headings"')
 
         exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'category-period'})
         self.assertEqual(exported['Content-Disposition'], 'attachment; filename="usage-category-period-stats.csv"')
