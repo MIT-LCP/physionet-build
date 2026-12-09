@@ -223,8 +223,8 @@ class CredentialReferenceAccountTests(TestCase):
         self.application.status = CredentialApplication.Status.WITHDRAWN
         self.application.save()
         response = self.client.get(self.url)
-        self.assertContains(response, 'Reference request closed', status_code=410)
-        self.assertNotContains(response, 'A response has already been submitted.', status_code=410)
+        self.assertContains(response, 'Reference request closed')
+        self.assertNotContains(response, 'A response has already been submitted.')
 
     def test_reference_following_link_after_rejection_is_told_no_response_is_needed(self):
         self.application.status = CredentialApplication.Status.REJECTED
@@ -236,11 +236,11 @@ class CredentialReferenceAccountTests(TestCase):
             for url in (self.url, self.old_url):
                 with self.subTest(user=user, url=url):
                     response = self.client.get(url)
-                    self.assertContains(response, 'your response is not needed', status_code=410)
+                    self.assertContains(response, 'your response is not needed')
                     # The reference isn't told how the application was decided.
-                    self.assertNotContains(response, 'reject', status_code=410)
+                    self.assertNotContains(response, 'reject')
                     response = self.client.post(url, self.response_data)
-                    self.assertContains(response, 'Reference request closed', status_code=410)
+                    self.assertContains(response, 'Reference request closed')
         self.application.refresh_from_db()
         self.assertIsNone(self.application.reference_response_datetime)
         self.assertIsNone(self.application.reference_user)

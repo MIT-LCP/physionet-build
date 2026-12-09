@@ -1500,7 +1500,7 @@ def _credential_reference(request, application_slug, verification_token=None):
             return render(request, 'user/credential_reference_already_responded.html')
 
         if application.status != CredentialApplication.Status.PENDING:
-            return render(request, 'user/credential_reference_closed.html', {'found': True}, status=410)
+            return render(request, 'user/credential_reference_closed.html', {'found': True})
 
         if not request.user.is_authenticated:
             return auth_views.redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
