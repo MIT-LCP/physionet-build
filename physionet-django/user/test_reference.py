@@ -70,6 +70,89 @@ class CredentialReferenceAccountTests(TestCase):
         self.application.refresh_from_db()
         self.assertIsNone(self.application.reference_response_datetime)
 
+    def test_contacted_request_is_shown_on_reference_notifications_page(self):
+        self.application.reference_email = 'Reference@Example.com'
+        self.application.reference_contact_datetime = timezone.now()
+        self.application.save()
+        self.client.force_login(self.reference)
+
+        response = self.client.get(reverse('notification_list'))
+
+        self.assertContains(response, 'Reference requests awaiting your response')
+        self.assertContains(response, self.url)
+        self.assertContains(response, 'Alex Applicant')
+        self.assertEqual(list(response.context['reference_requests']), [self.application])
+
+    def test_notifications_show_only_open_requests_for_verified_email(self):
+        self.application.reference_contact_datetime = timezone.now()
+        self.application.save()
+        email = self.reference.get_primary_email()
+        email.is_verified = False
+        email.save()
+        self.client.force_login(self.reference)
+        self.assertNotContains(self.client.get(reverse('notification_list')),
+                               'Reference requests awaiting your response')
+
+        email.is_verified = True
+        email.save()
+        self.assertContains(self.client.get(reverse('notification_list')), self.url)
+
+        self.application.status = CredentialApplication.Status.REJECTED
+        self.application.save()
+        self.assertNotContains(self.client.get(reverse('notification_list')), self.url)
+
+    def test_applicant_does_not_see_own_request_on_notifications_page(self):
+        self.application.reference_email = self.applicant.email
+        self.application.reference_contact_datetime = timezone.now()
+        self.application.save()
+        self.assertTrue(self.applicant.get_primary_email().is_verified)
+        self.client.force_login(self.applicant)
+
+        response = self.client.get(reverse('notification_list'))
+
+        self.assertEqual(list(response.context['reference_requests']), [])
+        self.assertNotContains(response, 'Reference requests awaiting your response')
+
+    def test_notifications_skip_requests_without_a_verification_token(self):
+        self.application.reference_contact_datetime = timezone.now()
+        self.application.reference_verification_token = None
+        self.application.save()
+        self.client.force_login(self.reference)
+
+        response = self.client.get(reverse('notification_list'))
+
+        self.assertEqual(list(response.context['reference_requests']), [])
+        self.assertNotContains(response, self.old_url)
+
+    def test_staff_user_page_lists_reference_applications_and_email_status(self):
+        older_application = CredentialApplication.objects.create(
+            user=self.applicant, slug='older-ref-request',
+            first_names='Alex', last_name='Applicant',
+            researcher_category=3,
+            reference_name='Reference Person',
+            reference_email='reference@example.com',
+            status=CredentialApplication.Status.REJECTED,
+        )
+        self.other_user.is_superuser = True
+        self.other_user.save()
+        self.client.force_login(self.other_user)
+        url = reverse('user_management', args=[self.reference.username])
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {application.pk for application in response.context['reference_applications']},
+            {self.application.pk, older_application.pk},
+        )
+        self.assertContains(response, 'verified on this account')
+        self.assertContains(response, 'Rejected')
+
+        email = self.reference.get_primary_email()
+        email.is_verified = False
+        email.save()
+        self.assertContains(self.client.get(url), 'unverified on this account')
+
     def test_verified_secondary_address_can_respond(self):
         self.application.reference_email = 'alternate@example.com'
         self.application.save()
@@ -96,7 +179,8 @@ class CredentialReferenceAccountTests(TestCase):
     def test_invalid_token_does_not_accept_response(self):
         self.client.force_login(self.reference)
         url = reverse('credential_reference_verification', args=[self.application.slug, 'wrong-token'])
-        self.assertRedirects(self.client.post(url, self.response_data), '/', fetch_redirect_response=False)
+        response = self.client.post(url, self.response_data)
+        self.assertContains(response, 'Reference request not found', status_code=404)
         self.application.refresh_from_db()
         self.assertIsNone(self.application.reference_response_datetime)
 
@@ -131,12 +215,35 @@ class CredentialReferenceAccountTests(TestCase):
         self.application.reference_response_datetime = timezone.now()
         self.application.save()
         url = reverse('credential_reference_verification', args=[self.application.slug, 'wrong-token'])
-        self.assertRedirects(self.client.get(url), '/', fetch_redirect_response=False)
+        response = self.client.get(url)
+        self.assertContains(response, 'Reference request not found', status_code=404)
+        self.assertNotContains(response, 'A response has already been submitted.', status_code=404)
 
     def test_closed_request_without_response_does_not_claim_it_was_answered(self):
         self.application.status = CredentialApplication.Status.WITHDRAWN
         self.application.save()
-        self.assertRedirects(self.client.get(self.url), '/', fetch_redirect_response=False)
+        response = self.client.get(self.url)
+        self.assertContains(response, 'Reference request closed')
+        self.assertNotContains(response, 'A response has already been submitted.')
+
+    def test_reference_following_link_after_rejection_is_told_no_response_is_needed(self):
+        self.application.status = CredentialApplication.Status.REJECTED
+        self.application.save()
+        # The page is shown with or without an account, and for both link formats.
+        for user in (None, self.reference):
+            if user:
+                self.client.force_login(user)
+            for url in (self.url, self.old_url):
+                with self.subTest(user=user, url=url):
+                    response = self.client.get(url)
+                    self.assertContains(response, 'your response is not needed')
+                    # The reference isn't told how the application was decided.
+                    self.assertNotIn('reject', response.content.decode().lower())
+                    response = self.client.post(url, self.response_data)
+                    self.assertContains(response, 'Reference request closed')
+        self.application.refresh_from_db()
+        self.assertIsNone(self.application.reference_response_datetime)
+        self.assertIsNone(self.application.reference_user)
 
     def test_completed_response_uses_recorded_account_after_email_reassignment(self):
         self.application.reference_email = 'alternate@example.com'

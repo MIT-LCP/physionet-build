@@ -112,13 +112,6 @@ def error_500(request, exception=None):
     return render(request, '500.html', {'ERROR_EMAIL': settings.ERROR_EMAIL}, status=500)
 
 
-def content_overview(request):
-    """
-    Temporary content overview
-    """
-    return render(request, 'about/content_overview.html')
-
-
 def database_overview(request):
     """
     Temporary content overview

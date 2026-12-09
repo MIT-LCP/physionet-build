@@ -22,9 +22,10 @@ from django.utils import timezone
 from django.utils.formats import date_format
 from console.forms import CredentialReviewForm
 from console.views import snapshot_files, submission_file_changes
-from project.modelcomponents.activeproject import ArchiveReason
 from events.models import EventAgreement
+from notification.models import NotificationType
 from project.fields import SafeHTMLField
+from project.modelcomponents.activeproject import ArchiveConflictError, ArchiveReason
 from project.modelcomponents.coreproject import exists_project_slug
 from project.models import (
     AccessPolicy,
@@ -34,6 +35,8 @@ from project.models import (
     DUASignature,
     ExternalReview,
     Funding,
+    HoldLog,
+    InternalNote,
     PublishedProject,
     Reference,
     ReviewerInvitation,
@@ -50,11 +53,55 @@ from project.utility import (
     normalize_copyedit_html_with_rules,
     normalize_project_content,
 )
+from project.views import submission_timeline_events
 from user.models import AssociatedEmail, User
 from physionet.models import FrontPageButton, Section, StaticPage
 from user.test_views import TestMixin, prevent_request_warnings
 
 LOGGER = logging.getLogger(__name__)
+
+
+class TestSubmissionTimeline(TestCase):
+    def test_hold_messages_are_ordered_with_revisions(self):
+        created = timezone.now()
+        project = SimpleNamespace(
+            creation_datetime=created,
+            submission_datetime=created + datetime.timedelta(minutes=1),
+            author_comments='',
+            editor_assignment_datetime=None,
+            author_approval_datetime=None,
+            archive_datetime=None,
+        )
+        revision_request = SimpleNamespace(
+            is_resubmission=False,
+            submission_datetime=created + datetime.timedelta(minutes=1),
+            decision_datetime=created + datetime.timedelta(minutes=2),
+            decision=1,
+            revision_type=RevisionType.MAJOR,
+            editor_comments='Please revise.',
+            get_revision_type_display=lambda: 'Major revisions',
+        )
+        hold = SimpleNamespace(
+            created_datetime=created + datetime.timedelta(minutes=3),
+            message='We need to verify the data-use agreement.',
+        )
+        resubmission = SimpleNamespace(
+            is_resubmission=True,
+            submission_datetime=created + datetime.timedelta(minutes=4),
+            decision_datetime=None,
+            revision_type=None,
+            author_comments='The agreement is attached.',
+            get_revision_type_display=lambda: '',
+        )
+
+        events = submission_timeline_events(
+            project, [revision_request, resubmission], [], [hold],
+        )
+
+        self.assertEqual(
+            [event['kind'] for event in events],
+            ['resubmission', 'hold', 'decision', 'submission', 'created'],
+        )
 
 
 class TestCopyeditHTMLNormalization(TestCase):
@@ -669,6 +716,35 @@ class TestState(TestMixin):
         self.assertFalse(ActiveProject.objects.filter(slug=project.slug,
                                                       submission_status=SubmissionStatus.NEEDS_DECISION))
 
+    def test_edit_reject_rolls_back_when_archiving_conflicts(self):
+        """A conflicting archive must not record a rejection or notify authors."""
+        project = ActiveProject.objects.get(title='MIT-BIH Arrhythmia Database')
+        project.submit(author_comments='')
+        editor = User.objects.get(username='admin')
+        project.assign_editor(editor)
+        project.submission_status = SubmissionStatus.NEEDS_DECISION
+        project.save()
+        self.client.login(username='admin', password='Tester11!')
+        mail.outbox.clear()
+
+        with mock.patch.object(
+                ActiveProject,
+                'archive',
+                side_effect=ArchiveConflictError('Project changed before it could be archived')):
+            response = self.client.post(reverse(
+                'edit_submission', args=(project.slug,)), data={
+                'soundly_produced': 0, 'well_described': 0, 'open_format': 1,
+                'data_machine_readable': 0, 'reusable': 1, 'no_phi': 0,
+                'pn_suitable': 1, 'editor_comments': 'Just bad.', 'decision': 0,
+            })
+
+        self.assertRedirects(response, reverse('edit_submission', args=(project.slug,)),
+                             fetch_redirect_response=False)
+        project.refresh_from_db()
+        self.assertEqual(project.submission_status, SubmissionStatus.NEEDS_DECISION)
+        self.assertIsNone(project.edit_logs.get().decision_datetime)
+        self.assertEqual(mail.outbox, [])
+
     def test_edit(self):
         """
         Edit a project. Request resubmission, then accept.
@@ -970,6 +1046,10 @@ class TestState(TestMixin):
         project = ActiveProject.objects.get(title='MIT-BIH Arrhythmia Database')
         project_slug = project.slug
         custom_slug = 'mitbih'
+        HoldLog.objects.create(
+            project=project,
+            message='The publication review was briefly on hold.',
+        )
 
         # Add a funding source without changing the approved content.
         # New versions already carry funding over from the previous version.
@@ -1043,6 +1123,9 @@ class TestState(TestMixin):
         project = PublishedProject.objects.get(slug=custom_slug,
                                                version=project.version)
         self.assertEqual(project.submission_slug, project_slug)
+        self.assertTrue(project.hold_logs.filter(
+            message='The publication review was briefly on hold.',
+        ).exists())
         published_affiliation = project.authors.get(
             user__username='rgmark'
         ).affiliations.first()
@@ -1058,6 +1141,7 @@ class TestState(TestMixin):
             'manage_published_project', args=(project.slug, project.version)))
         self.assertContains(response, 'Upload Agreement:')
         self.assertContains(response, agreement.selected_data_types()[0])
+        self.assertContains(response, 'The publication review was briefly on hold.')
 
         self.assertEqual(
             [(f.funder_name, f.funder_identifier, f.award_number)
@@ -1089,6 +1173,7 @@ class TestState(TestMixin):
         response = self.client.get(reverse('published_submission_history',
             args=(project.slug, project.version,)))
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'The publication review was briefly on hold.')
 
         # The internal links should now point to published files
         self.assertNotIn('href="{}"'.format(active_file_url),
@@ -2325,6 +2410,120 @@ class TestOnHold(TestMixin):
         project.refresh_from_db()
         self.assertTrue(project.is_on_hold)
 
+    def test_place_on_hold_with_message_notifies_authors(self):
+        """A hold message is sent to every author and shown in-app."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+        author_users = [author.user for author in project.authors.all()]
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        mail.outbox.clear()
+
+        self.client.post(reverse('project_on_hold', args=(project.slug,)), data={
+            'place_on_hold': '',
+            'hold_message': 'We need to verify the data-use agreement.',
+        })
+
+        project.refresh_from_db()
+        self.assertTrue(project.is_on_hold)
+        self.assertTrue(project.hold_logs.filter(
+            message='We need to verify the data-use agreement.',
+            created_by=User.objects.get(username=self.EDITOR_USER),
+        ).exists())
+        self.assertEqual(len(mail.outbox), len(author_users))
+        self.assertTrue(all('Project placed on hold' in message.subject for message in mail.outbox))
+        self.assertTrue(all('verify the data-use agreement' in message.body for message in mail.outbox))
+        for author_user in author_users:
+            self.assertTrue(author_user.notifications.filter(
+                message=f'Project placed on hold: {project.title}',
+                notification_type=NotificationType.PROJECT_HOLD,
+            ).exists())
+
+        self.client.force_login(author_users[0])
+        response = self.client.get(reverse('project_submission', args=(project.slug,)))
+        self.assertContains(response, 'The project is on hold.')
+        self.assertContains(response, 'The editor placed the project on hold')
+        self.assertContains(response, 'We need to verify the data-use agreement.')
+
+        self.client.login(username=self.ADMIN_USER, password=self.ADMIN_PASSWORD)
+        response = self.client.get(reverse('submission_info', args=(project.slug,)))
+        self.assertContains(response, 'The project is on hold.')
+        self.assertContains(response, 'The editor placed the project on hold')
+        self.assertContains(response, 'We need to verify the data-use agreement.')
+
+    def test_place_on_hold_without_message_does_not_notify_authors(self):
+        """The existing silent hold action remains available."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        mail.outbox.clear()
+
+        self.client.post(reverse('project_on_hold', args=(project.slug,)), data={
+            'place_on_hold': '',
+            'hold_message': '   ',
+        })
+
+        project.refresh_from_db()
+        self.assertTrue(project.is_on_hold)
+        self.assertFalse(project.hold_logs.exists())
+        self.assertEqual(mail.outbox, [])
+
+        self.client.force_login(project.submitting_author().user)
+        response = self.client.get(reverse('project_submission', args=(project.slug,)))
+        self.assertNotContains(response, 'The project is on hold.')
+
+    def test_hold_notice_does_not_hide_author_actions(self):
+        """A hold message is displayed in addition to the current status."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+        author = project.submitting_author().user
+
+        project.submission_status = SubmissionStatus.NEEDS_APPROVAL
+        project.save(update_fields=['submission_status'])
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        self.client.post(reverse('project_on_hold', args=(project.slug,)), data={
+            'place_on_hold': '',
+            'hold_message': 'Please wait while we verify the files.',
+        })
+
+        self.client.force_login(author)
+        response = self.client.get(reverse('project_submission', args=(project.slug,)))
+        self.assertContains(response, 'The project is on hold.')
+        self.assertContains(response, 'Waiting for all authors to approve the final project.')
+        self.assertContains(response, 'View Project Preview')
+        self.assertContains(response, 'Approve Publication')
+
+        project.refresh_from_db()
+        project.remove_from_hold()
+        project.refresh_from_db()
+        self.assertFalse(project.is_on_hold)
+        project.submission_status = SubmissionStatus.NEEDS_RESUBMISSION
+        project.save(update_fields=['submission_status'])
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        self.client.post(reverse('project_on_hold', args=(project.slug,)), data={
+            'place_on_hold': '',
+            'hold_message': 'Please wait while we verify the files.',
+        })
+
+        project.refresh_from_db()
+        self.assertTrue(project.is_on_hold)
+        self.assertEqual(project.hold_logs.count(), 2)
+        self.client.force_login(author)
+        response = self.client.get(reverse('project_submission', args=(project.slug,)))
+        self.assertContains(response, 'The project is on hold.')
+        self.assertContains(response, 'Waiting for the submitting author to make revisions and resubmit.')
+        self.assertContains(response, 'Resubmit Project')
+
+    def test_hold_modal_is_available_on_project_lists(self):
+        """Both project lists provide the optional author-message modal."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+
+        self.client.login(username=self.ADMIN_USER, password=self.ADMIN_PASSWORD)
+        response = self.client.get(reverse('submitted_projects'))
+        self.assertContains(response, f'place-on-hold-{project.pk}')
+        self.assertContains(response, 'name="hold_message"')
+
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        response = self.client.get(reverse('editor_home'))
+        self.assertContains(response, f'place-on-hold-{project.pk}')
+        self.assertContains(response, 'Message to authors (optional)')
+
     def test_place_on_hold_denied_for_non_editor(self):
         """An editor who is not assigned to the project cannot place it on hold."""
         project = self._submit_and_assign(self.EDITOR_USER)
@@ -2395,6 +2594,30 @@ class TestOnHold(TestMixin):
         self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
         response = self.client.get(reverse('editor_home'))
         self.assertNotIn(project, response.context['reviewer_assignment_projects'])
+        self.assertIn(project, response.context['on_hold_projects'])
+
+    def test_archived_on_hold_project_is_hidden_until_reopened(self):
+        """Archiving retains on-hold state without leaving the project queued."""
+        project = self._submit_and_assign(self.EDITOR_USER)
+        project.place_on_hold()
+        project.archive(archive_reason=ArchiveReason.ARCHIVED_BY_EDITOR)
+
+        self.client.login(username=self.ADMIN_USER, password=self.ADMIN_PASSWORD)
+        response = self.client.get(reverse('submitted_projects'))
+        self.assertNotIn(project, response.context['on_hold_projects'])
+
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        response = self.client.get(reverse('editor_home'))
+        self.assertNotIn(project, response.context['on_hold_projects'])
+
+        project.reopen()
+
+        self.client.login(username=self.ADMIN_USER, password=self.ADMIN_PASSWORD)
+        response = self.client.get(reverse('submitted_projects'))
+        self.assertIn(project, response.context['on_hold_projects'])
+
+        self.client.login(username=self.EDITOR_USER, password=self.EDITOR_PASSWORD)
+        response = self.client.get(reverse('editor_home'))
         self.assertIn(project, response.context['on_hold_projects'])
 
 
@@ -2934,6 +3157,84 @@ class TestExternalReview(TestMixin):
 
 
 class TestArchivePermission(TestMixin):
+    def test_project_editor_can_archive_copyedit_or_author_approval_project(self):
+        project = ActiveProject.objects.get(title='Demo software for parsing clinical notes')
+        self.client.login(username='tompollard', password='Tester11!')
+        url = reverse('submission_info', args=(project.slug,))
+
+        for status in (SubmissionStatus.NEEDS_COPYEDIT, SubmissionStatus.NEEDS_APPROVAL):
+            project.submission_status = status
+            project.save()
+            mail.outbox.clear()
+
+            if status == SubmissionStatus.NEEDS_APPROVAL:
+                approved_author = project.authors.order_by('display_order').first()
+                approved_author.approval_datetime = timezone.now()
+                approved_author.save(update_fields=['approval_datetime'])
+
+            response = self.client.get(url)
+            self.assertContains(response, 'id="archive-tab"')
+            archive_url = f'{url}?tab=archive'
+            self.assertContains(self.client.get(reverse('editor_home')), archive_url)
+            self.assertContains(self.client.get(reverse('submitted_projects')), archive_url)
+
+            self.client.post(url, {'archive_project': ''})
+            project.refresh_from_db()
+            self.assertEqual(project.submission_status, SubmissionStatus.ARCHIVED)
+            self.assertEqual(project.archive_submission_status, status)
+
+            if status == SubmissionStatus.NEEDS_COPYEDIT:
+                response = self.client.get(url)
+                self.assertContains(
+                    response,
+                    'You can reopen it to submission accepted; awaiting editor copyedits.',
+                )
+                self.assertNotContains(response, 'copyedits..')
+
+            response = self.client.post(url, {'reopen_project': ''})
+            self.assertRedirects(response, url, fetch_redirect_response=False)
+            project.refresh_from_db()
+            self.assertEqual(project.submission_status, status)
+            self.assertIsNone(project.archive_submission_status)
+            if status == SubmissionStatus.NEEDS_COPYEDIT:
+                note = InternalNote.objects.filter(project=project).latest('created_at')
+                self.assertEqual(
+                    note.content,
+                    'Reopened to submission accepted; awaiting editor copyedits '
+                    '(archived: Archived by editor).',
+                )
+            if status == SubmissionStatus.NEEDS_APPROVAL:
+                self.assertEqual(
+                    {email.to[0] for email in mail.outbox},
+                    {author.user.email for author in project.authors.all() if not author.approval_datetime},
+                )
+                self.assertTrue(all('Your approval needed to publish' in email.subject for email in mail.outbox))
+                self.assertTrue(all(
+                    'has been reopened and is awaiting your approval' in ' '.join(email.body.split())
+                    for email in mail.outbox
+                ))
+                self.assertTrue(all(
+                    'copyediting of your project' not in ' '.join(email.body.split())
+                    for email in mail.outbox
+                ))
+            else:
+                self.assertEqual(mail.outbox, [])
+
+    def test_project_editor_cannot_archive_unarchivable_statuses(self):
+        project = ActiveProject.objects.get(title='Demo software for parsing clinical notes')
+        self.client.login(username='tompollard', password='Tester11!')
+        url = reverse('submission_info', args=(project.slug,))
+
+        for status in (SubmissionStatus.NEEDS_DECISION, SubmissionStatus.NEEDS_PUBLICATION):
+            project.submission_status = status
+            project.save()
+
+            response = self.client.post(url, {'archive_project': ''})
+
+            self.assertRedirects(response, f'{url}?tab=archive', fetch_redirect_response=False)
+            project.refresh_from_db()
+            self.assertEqual(project.submission_status, status)
+
     def test_non_editor_without_permission_cannot_archive(self):
         project = ActiveProject.objects.get(title='Demo software for parsing clinical notes')
         editor = User.objects.get(username='admin')

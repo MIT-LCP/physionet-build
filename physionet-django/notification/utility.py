@@ -384,7 +384,37 @@ def assign_editor_notify(project):
         )
 
 
-def editor_notify_new_project(project, assigner):
+def project_on_hold_notify(request, project, hold_message, actor):
+    """Notify authors that an editor has placed their project on hold."""
+    subject = 'Project placed on hold: {}'.format(project.title)
+    content = {
+        'project': project,
+        'hold_message': hold_message,
+        'url_prefix': get_url_prefix(request),
+        'signature': settings.EMAIL_SIGNATURE,
+        'project_info': email_project_info(project),
+        'footer': email_footer(),
+        'SITE_NAME': settings.SITE_NAME,
+    }
+
+    for email, name in project.author_contact_info():
+        content['name'] = name
+        body = loader.render_to_string(
+            'notification/email/project_on_hold_notify.html', content)
+        send_mail(subject, body, settings.DEFAULT_FROM_EMAIL,
+                  [email], fail_silently=False)
+
+    for author in project.authors.all():
+        create_notification(
+            recipient=author.user,
+            notification_type=NotificationType.PROJECT_HOLD,
+            message=subject,
+            url=reverse('project_submission', args=(project.slug,)),
+            actor=actor,
+        )
+
+
+def editor_notify_new_project(project, assigner, reassigned=False):
     """
     Notify an editor when they are assigned a project.
     """
@@ -474,9 +504,9 @@ def edit_decision_notify(request, project, edit_log, reminder=False):
         )
 
 
-def copyedit_complete_notify(request, project, copyedit_log, reminder=False):
+def copyedit_complete_notify(request, project, copyedit_log, reminder=False, reopened=False):
     """
-    Notify authors when the editor has finished copyediting
+    Notify authors when the project is awaiting their approval.
     """
     subject = 'Your approval needed to publish: {0}'.format(project.title)
     # Prepend reminder to the subject if needed
@@ -490,6 +520,7 @@ def copyedit_complete_notify(request, project, copyedit_log, reminder=False):
                     'name': person.get_full_name(),
                     'project': project,
                     'copyedit_log': copyedit_log,
+                    'reopened': reopened,
                     'domain': get_current_site(request),
                     'url_prefix': get_url_prefix(request),
                     'signature': settings.EMAIL_SIGNATURE,

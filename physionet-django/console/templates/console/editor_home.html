@@ -10,6 +10,16 @@
   <p class="lead">Welcome to your editor home.</p>
 </div>
 
+{% if reviewer_access_requests %}
+<div class="alert alert-warning" role="alert" id="reviewer-access-requests">
+  <ul class="mb-0">
+    {% for access_request in reviewer_access_requests %}
+    <li>Reviewer access requested: <a href="{% url 'submission_info' access_request.project.slug %}">{{ access_request.project }}</a></li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 {# Awaiting reviewer assignment #}
 <div class="card mb-3">
   <div class="card-header">
@@ -219,6 +229,7 @@
               <td>{{ project.editor_accept_datetime|date }}</td>
               <td>
                 <a class="btn btn-primary btn-sm" href="{% url 'copyedit_submission' project.slug %}" role="button">Copyedit Project</a>
+                <a href="{% url 'submission_info' project.slug %}?tab=archive" class="btn btn-warning btn-sm ml-2" role="button">Archive</a>
                 {% include 'console/includes/hold_toggle_button.html' with project=project action='on_hold' button_class='btn btn-outline-secondary btn-sm ml-2' %}
               </td>
             </tr>
@@ -263,6 +274,7 @@
               <td>{{ project.latest_reminder|date }}</td>
               <td>
                 <a class="btn btn-primary btn-sm" href="{% url 'awaiting_authors' project.slug %}" role="button">View</a>
+                <a href="{% url 'submission_info' project.slug %}?tab=archive" class="btn btn-warning btn-sm ml-2" role="button">Archive</a>
                 {% include 'console/includes/hold_toggle_button.html' with project=project action='on_hold' button_class='btn btn-outline-secondary btn-sm ml-2' %}
               </td>
             </tr>

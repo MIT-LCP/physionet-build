@@ -76,6 +76,10 @@ The debugger should now be available in the new shell.
 
 - To detach from the container, press "Control+p, "Control+q" in a sequence. Note: "Control+c" will stop the container dev_1.
 
+## API
+
+The REST API is documented in [docs/API.md](docs/API.md).
+
 ## Contribution Guidelines
 
 - Familiarise yourself with the [PEP8 style guidelines](https://www.python.org/dev/peps/pep-0008/).

@@ -198,6 +198,25 @@ class CopyeditLog(models.Model):
         default_permissions = ()
 
 
+class HoldLog(models.Model):
+    """An author-facing message sent when an editor places a project on hold."""
+    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+    object_id = models.PositiveIntegerField()
+    project = GenericForeignKey('content_type', 'object_id')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='hold_logs_created',
+    )
+    created_datetime = models.DateTimeField(auto_now_add=True)
+    message = models.CharField(max_length=2000)
+
+    class Meta:
+        default_permissions = ()
+
+
 class SubmissionInfo(models.Model):
     """
     Submission information, inherited by all projects.
@@ -240,6 +259,7 @@ class SubmissionInfo(models.Model):
 
     edit_logs = GenericRelation('project.EditLog')
     copyedit_logs = GenericRelation('project.CopyeditLog')
+    hold_logs = GenericRelation('project.HoldLog')
     logs = GenericRelation('project.Log')
 
     # Anonymous access

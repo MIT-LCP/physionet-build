@@ -1491,14 +1491,16 @@ def _credential_reference(request, application_slug, verification_token=None):
             applications = applications.select_for_update()
         application = applications.first()
 
+        # A bad link and a closed request get pages that explain why there is
+        # nothing to answer, rather than a redirect to the home page.
         if not application:
-            return redirect('/')
+            return render(request, 'user/credential_reference_closed.html', {'found': False}, status=404)
 
         if application.reference_response_datetime is not None:
             return render(request, 'user/credential_reference_already_responded.html')
 
         if application.status != CredentialApplication.Status.PENDING:
-            return redirect('/')
+            return render(request, 'user/credential_reference_closed.html', {'found': True})
 
         if not request.user.is_authenticated:
             return auth_views.redirect_to_login(request.get_full_path(), settings.LOGIN_URL)

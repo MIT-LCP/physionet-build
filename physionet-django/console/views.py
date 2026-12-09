@@ -38,7 +38,9 @@ from console.usage_trends import (
     usage_dataset_trends,
 )
 from console.usage import UsageDateForm, access_metrics, usage_csv, usage_metrics, usage_record_dates, usage_sections
-from console.user_metrics import USER_DESCRIPTION, last_login_summary, user_record_dates, user_trend
+from console.user_metrics import (
+    USERS_PAGE_DESCRIPTION, credentialed_profile, last_login_summary, user_record_dates, user_trend,
+)
 from dal import autocomplete
 from django.conf import settings
 from django.contrib import messages
@@ -72,6 +74,7 @@ from project import forms as project_forms
 from project.models import (
     GCP,
     GCPLog,
+    HoldLog,
     AWS,
     AccessLog,
     AccessPolicy,
@@ -102,8 +105,11 @@ from project.models import (
 import project.tasks as project_tasks
 from project.utility import readable_size
 from project.validators import MAX_PROJECT_SLUG_LENGTH
-from project.views import get_file_forms, get_project_file_info, process_files_post
-from project.modelcomponents.activeproject import ArchiveReason
+from project.views import (
+    get_file_forms, get_project_file_info, process_files_post,
+    current_hold_log, submission_timeline_events,
+)
+from project.modelcomponents.activeproject import ArchiveConflictError, ArchiveReason
 from user.forms import AssociatedEmailChoiceForm
 from user.models import (
     AssociatedEmail,
@@ -264,7 +270,8 @@ def submitted_projects(request):
     # Awaiting editor publish
     publish_projects = projects.filter(submission_status=SubmissionStatus.NEEDS_PUBLICATION, is_on_hold=False)
     # Projects on hold
-    on_hold_projects = projects.filter(is_on_hold=True)
+    on_hold_projects = projects.filter(is_on_hold=True).exclude(
+        submission_status=SubmissionStatus.ARCHIVED)
 
     assign_editor_form = forms.AssignEditorForm()
 
@@ -313,6 +320,12 @@ def editor_home(request):
     projects = ActiveProject.objects.filter(editor=request.user).order_by(
         'submission_datetime')
 
+    reviewer_access_requests = ReviewerAccessRequest.objects.filter(is_active=True)
+    if not request.user.has_perm('project.can_assign_editor'):
+        reviewer_access_requests = reviewer_access_requests.filter(project__editor=request.user)
+    reviewer_access_requests = reviewer_access_requests.select_related(
+        'project').order_by('request_datetime')
+
     # Awaiting reviewer assignment (exclude on hold)
     reviewer_assignment_projects = projects.filter(
         submission_status=SubmissionStatus.NEEDS_REVIEWER_ASSIGNMENT,
@@ -332,7 +345,8 @@ def editor_home(request):
     # Awaiting editor publish
     publish_projects = projects.filter(submission_status=SubmissionStatus.NEEDS_PUBLICATION, is_on_hold=False)
     # Projects on hold
-    on_hold_projects = projects.filter(is_on_hold=True)
+    on_hold_projects = projects.filter(is_on_hold=True).exclude(
+        submission_status=SubmissionStatus.ARCHIVED)
 
     # Time to check if the reminder email can be sent
     yesterday = timezone.now() + timezone.timedelta(days=-1)
@@ -350,7 +364,8 @@ def editor_home(request):
         except (ValueError, ActiveProject.DoesNotExist):
             pass
     return render(request, 'console/editor_home.html',
-                  {'reviewer_assignment_projects': reviewer_assignment_projects,
+                  {'reviewer_access_requests': reviewer_access_requests,
+                   'reviewer_assignment_projects': reviewer_assignment_projects,
                    'external_review_projects': external_review_projects,
                    'decision_projects': decision_projects,
                    'revision_projects': revision_projects,
@@ -376,8 +391,22 @@ def project_on_hold(request, project_slug):
     if not (user.has_perm('project.can_assign_editor') or project.editor == user):
         messages.error(request, 'You do not have permission to change the on-hold status of this project.')
     elif 'place_on_hold' in request.POST:
+        was_on_hold = project.is_on_hold
         project.place_on_hold()
-        messages.success(request, f'Project "{project.title}" has been placed on hold.')
+        hold_message = request.POST.get('hold_message', '').strip()[:2000]
+        if hold_message and not was_on_hold:
+            HoldLog.objects.create(
+                project=project,
+                message=hold_message,
+                created_by=user,
+            )
+            notification.project_on_hold_notify(request, project, hold_message, user)
+            messages.success(
+                request,
+                f'Project "{project.title}" has been placed on hold and the authors have been notified.'
+            )
+        else:
+            messages.success(request, f'Project "{project.title}" has been placed on hold.')
     elif 'remove_from_hold' in request.POST:
         old_deadline = project.revision_deadline
         if project.remove_from_hold():
@@ -440,6 +469,12 @@ REVIEWER_ACCESS_ACTIONS = (
     'decline_reviewer_access',
 )
 
+ARCHIVABLE_SUBMISSION_STATUSES = (
+    SubmissionStatus.NEEDS_RESUBMISSION,
+    SubmissionStatus.NEEDS_COPYEDIT,
+    SubmissionStatus.NEEDS_APPROVAL,
+)
+
 
 def can_manage_reviewer_access(user, project):
     """
@@ -460,7 +495,7 @@ def can_reassign_editor(user, project):
 def can_manage_revision_deadline(user, project):
     """
     Whether the user may extend a project's revision deadline, or reopen
-    an archived project for revisions.
+    an archived project to the submission status it had when archived.
     """
     return user == project.editor or user.has_perm('project.can_archive_project')
 
@@ -508,6 +543,8 @@ def submission_info_card_params(request,
     upload_agreement = getattr(project.submitting_author(), 'upload_agreement', None)
 
     edit_logs = project.edit_log_history()
+    copyedit_logs = project.copyedit_log_history()
+    hold_logs = project.hold_log_history()
     metadata_edit_logs = [
         edit_log for edit_log in edit_logs
         if (edit_log.metadata_snapshot or {}).get('sections')
@@ -541,6 +578,10 @@ def submission_info_card_params(request,
         'author_emails': author_emails,
         'storage_info': project.get_storage_info(force_calculate=force_calculate),
         'edit_logs': edit_logs,
+        'timeline_events': submission_timeline_events(
+            project, edit_logs, copyedit_logs, hold_logs,
+        ),
+        'current_hold_log': current_hold_log(project),
         'metadata_edit_logs': metadata_edit_logs,
         'latest_version': latest_version,
         'url_prefix': url_prefix,
@@ -560,6 +601,13 @@ def submission_info_card_params(request,
         'can_manage_reviewer_access': can_manage_reviewer_access(request.user, project),
         'can_reassign_editor': can_reassign_editor(request.user, project),
         'can_manage_revision_deadline': can_manage_revision_deadline(request.user, project),
+        'reopen_requires_revision_deadline': (
+            project.reopen_status() == SubmissionStatus.NEEDS_RESUBMISSION
+        ),
+        'reopen_status_label': ActiveProject.SUBMISSION_STATUS_LABELS[
+            project.reopen_status()
+        ].rstrip('.'),
+        'archivable_submission_statuses': ARCHIVABLE_SUBMISSION_STATUSES,
         'revision_deadline_form': revision_deadline_form or forms.RevisionDeadlineForm(
             initial={'revision_deadline': default_revision_deadline_date(project)}),
         'revision_reminder_days': settings.REVISION_REMINDER_DAYS,
@@ -687,12 +735,41 @@ def submission_info(request, project_slug):
             messages.error(request, "You are not authorized to delete this note.")
         return redirect(f'{request.path}?tab=notes')
     revision_deadline_form = None
-    if 'extend_revision_deadline' in request.POST or 'reopen_for_revisions' in request.POST:
-        reopening = 'reopen_for_revisions' in request.POST
+    if ('reopen_project' in request.POST
+            and project.reopen_status() != SubmissionStatus.NEEDS_RESUBMISSION):
+        if not can_manage_revision_deadline(user, project):
+            messages.error(request, 'Only the project editor or a managing editor can change the revision deadline.')
+        elif not project.is_reopenable():
+            messages.error(request, 'This project cannot be reopened.')
+        else:
+            archive_reason = project.get_archive_reason_display()
+            restored_status = project.reopen()
+            restored_status_label = ActiveProject.SUBMISSION_STATUS_LABELS[restored_status].rstrip('.')
+            if restored_status == SubmissionStatus.NEEDS_APPROVAL:
+                notification.copyedit_complete_notify(
+                    request, project, project.copyedit_logs.last(), reopened=True)
+            InternalNote.objects.create(
+                project=project,
+                created_by=user,
+                content='Reopened to {0} (archived: {1}).'.format(
+                    restored_status_label.lower(), archive_reason),
+            )
+            messages.success(request, 'The project has been reopened to {0}.'.format(
+                restored_status_label.lower()))
+            return redirect(request.path)
+
+    if (
+        'extend_revision_deadline' in request.POST
+        or (
+            'reopen_project' in request.POST
+            and project.reopen_status() == SubmissionStatus.NEEDS_RESUBMISSION
+        )
+    ):
+        reopening = 'reopen_project' in request.POST
         if not can_manage_revision_deadline(user, project):
             messages.error(request, 'Only the project editor or a managing editor can change the revision deadline.')
         elif reopening and not project.is_reopenable():
-            messages.error(request, 'This project cannot be reopened for revisions.')
+            messages.error(request, 'This project cannot be reopened.')
         elif not reopening and project.submission_status != SubmissionStatus.NEEDS_RESUBMISSION:
             messages.error(request, 'Only projects awaiting author revisions have a revision deadline.')
         else:
@@ -702,7 +779,7 @@ def submission_info(request, project_slug):
                 if reopening:
                     note = 'Reopened for revisions (archived: {0}). Revision deadline set to {1}.'.format(
                         project.get_archive_reason_display(), date_format(timezone.localtime(deadline)))
-                    project.reopen_for_revisions(deadline)
+                    project.reopen(deadline)
                 else:
                     old_deadline = project.revision_deadline
                     note = 'Revision deadline changed from {0} to {1}.'.format(
@@ -725,14 +802,24 @@ def submission_info(request, project_slug):
             messages.error(request, 'Only the project editor or a managing editor can archive a project.')
             return redirect(f'{request.path}?tab=archive')
 
-        if project.submission_status != SubmissionStatus.NEEDS_RESUBMISSION:
-            messages.error(request, 'Only projects awaiting author revisions can be archived.')
+        if project.submission_status not in ARCHIVABLE_SUBMISSION_STATUSES:
+            messages.error(
+                request,
+                'Only projects awaiting author revisions, copyedit, or author approval '
+                'can be archived.'
+            )
             return redirect(f'{request.path}?tab=archive')
 
         archive_reason_text = request.POST.get('archive_reason', '').strip()
         send_email = request.POST.get('send_email', False)
 
-        project.archive(archive_reason=ArchiveReason.ARCHIVED_BY_EDITOR, archive_reason_text=archive_reason_text)
+        try:
+            project.archive(
+                archive_reason=ArchiveReason.ARCHIVED_BY_EDITOR,
+                archive_reason_text=archive_reason_text)
+        except ArchiveConflictError:
+            messages.error(request, 'The project changed before it could be archived. Please try again.')
+            return redirect(f'{request.path}?tab=archive')
 
         if send_email:
             archive_notify(request, project, archive_reason_text)
@@ -786,7 +873,11 @@ def edit_submission(request, project_slug, *args, **kwargs):
             data=request.POST)
         if edit_submission_form.is_valid():
             # This processes the resulting decision
-            edit_log = edit_submission_form.save()
+            try:
+                edit_log = edit_submission_form.save()
+            except ArchiveConflictError:
+                messages.error(request, 'The project changed before the decision could be recorded. Please try again.')
+                return redirect(request.path)
             # Set the display labels for the quality assurance results
             edit_log.set_quality_assurance_results()
             # The original object will be deleted if the decision is reject
@@ -1699,6 +1790,7 @@ def manage_published_project(request, project_slug, version):
 
     data_access = DataAccess.objects.filter(project=project)
     authors, author_emails, storage_info, edit_logs, copyedit_logs, latest_version = project.info_card()
+    hold_logs = project.hold_log_history()
     upload_agreement = getattr(project.submitting_author(), 'upload_agreement', None)
     deposit_terms_acceptances = DepositTermsAcceptance.for_project(project)
 
@@ -1723,6 +1815,9 @@ def manage_published_project(request, project_slug, version):
             'storage_info': storage_info,
             'edit_logs': edit_logs,
             'copyedit_logs': copyedit_logs,
+            'timeline_events': submission_timeline_events(
+                project, edit_logs, copyedit_logs, hold_logs,
+            ),
             'latest_version': latest_version,
             'published': True,
             'upload_agreement': upload_agreement,
@@ -2168,6 +2263,20 @@ def user_management(request, username):
     projects['Published'] = PublishedProject.objects.filter(authors__user=user).order_by('-publish_datetime')
 
     credentialing_app = CredentialApplication.objects.filter(user=user).order_by("application_datetime")
+    associated_emails = {
+        email.email.lower(): email
+        for group in emails.values() for email in group
+    }
+    reference_applications = list(
+        CredentialApplication.objects.select_related('user').filter(
+            Q(reference_email__lower__in=associated_emails)
+            | Q(reference_user=user)
+        ).order_by('-application_datetime')
+    )
+    for application in reference_applications:
+        application.matched_email = associated_emails.get(
+            application.reference_email.lower()
+        )
 
     groups = user.groups.all()
     has_host_permission = groups.filter(name='host').exists()
@@ -2182,6 +2291,7 @@ def user_management(request, username):
                                                             'projects': projects,
                                                             'training_list': training,
                                                             'credentialing_app': credentialing_app,
+                                                            'reference_applications': reference_applications,
                                                             'aws_info': aws_info,
                                                             'gcp_info': gcp_info,
                                                             'is_restricted': is_restricted})
@@ -5533,9 +5643,11 @@ def user_stats(request):
         return report_csv({'id': 'users-last-login', 'headers': ['Snapshot', *summary['headers']],
                            'rows': [[timezone.localtime(summary['snapshot']).isoformat(), *row]
                                     for row in summary['rows']]})
+    if request.GET.get('export') == 'credentialed':
+        return report_csv(credentialed_profile())
     record_dates = user_record_dates()
     form = _metrics_form(request, record_dates)
-    context = {'form': form, 'record_dates': record_dates, 'user_description': USER_DESCRIPTION}
+    context = {'form': form, 'record_dates': record_dates, 'user_description': USERS_PAGE_DESCRIPTION}
     if not form.is_valid():
         return render(request, 'console/user_stats.html', context, status=400)
     start, end = form.cleaned_data['start_date'], form.cleaned_data['end_date']
@@ -5547,6 +5659,7 @@ def user_stats(request):
         return report_csv(total_report)
     return render(request, 'console/user_stats.html', {
         **context, 'report': report, 'total_report': total_report, 'login_summary': last_login_summary(),
+        'credentialed_profile': credentialed_profile(),
         'trend_export_query': _export_query(start, end, 'monthly'),
         'total_export_query': _export_query(start, end, 'total-monthly'),
     })

@@ -304,6 +304,33 @@ class TestReviewerAccessRequests(TestMixin):
         self.assertContains(response, 'Reviewer access requested')
         self.assertContains(response, 'name="grant_reviewer_access"')
 
+    def test_editor_home_shows_pending_request(self):
+        self.request_access()
+        access_request = self.project.revieweraccessrequests.get()
+
+        self.client.login(username='admin', password='Tester11!')
+        response = self.client.get(reverse('editor_home'))
+        self.assertContains(response, 'id="reviewer-access-requests"')
+        self.assertContains(response, self.project.title)
+        self.assertIn(access_request, response.context['reviewer_access_requests'])
+
+        self.respond('decline_reviewer_access', access_request,
+                     response_message='Please contact us once the files are uploaded.')
+        response = self.client.get(reverse('editor_home'))
+        self.assertNotContains(response, 'id="reviewer-access-requests"')
+        self.assertNotIn(access_request, response.context['reviewer_access_requests'])
+
+    def test_managing_editor_home_shows_pending_request(self):
+        self.request_access()
+        access_request = self.project.revieweraccessrequests.get()
+        managing_editor = User.objects.get(username='amitupreti')
+        managing_editor.groups.add(Group.objects.get(name='Managing Editor'))
+
+        self.client.login(username='amitupreti', password='Tester11!')
+        response = self.client.get(reverse('editor_home'))
+        self.assertContains(response, 'id="reviewer-access-requests"')
+        self.assertIn(access_request, response.context['reviewer_access_requests'])
+
 
 class TestReviewerLinkEndsWithReview(TestMixin):
     """
