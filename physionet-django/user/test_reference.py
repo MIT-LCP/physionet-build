@@ -179,7 +179,8 @@ class CredentialReferenceAccountTests(TestCase):
     def test_invalid_token_does_not_accept_response(self):
         self.client.force_login(self.reference)
         url = reverse('credential_reference_verification', args=[self.application.slug, 'wrong-token'])
-        self.assertRedirects(self.client.post(url, self.response_data), '/', fetch_redirect_response=False)
+        response = self.client.post(url, self.response_data)
+        self.assertContains(response, 'Reference request not found', status_code=404)
         self.application.refresh_from_db()
         self.assertIsNone(self.application.reference_response_datetime)
 
@@ -214,12 +215,35 @@ class CredentialReferenceAccountTests(TestCase):
         self.application.reference_response_datetime = timezone.now()
         self.application.save()
         url = reverse('credential_reference_verification', args=[self.application.slug, 'wrong-token'])
-        self.assertRedirects(self.client.get(url), '/', fetch_redirect_response=False)
+        response = self.client.get(url)
+        self.assertContains(response, 'Reference request not found', status_code=404)
+        self.assertNotContains(response, 'A response has already been submitted.', status_code=404)
 
     def test_closed_request_without_response_does_not_claim_it_was_answered(self):
         self.application.status = CredentialApplication.Status.WITHDRAWN
         self.application.save()
-        self.assertRedirects(self.client.get(self.url), '/', fetch_redirect_response=False)
+        response = self.client.get(self.url)
+        self.assertContains(response, 'Reference request closed')
+        self.assertNotContains(response, 'A response has already been submitted.')
+
+    def test_reference_following_link_after_rejection_is_told_no_response_is_needed(self):
+        self.application.status = CredentialApplication.Status.REJECTED
+        self.application.save()
+        # The page is shown with or without an account, and for both link formats.
+        for user in (None, self.reference):
+            if user:
+                self.client.force_login(user)
+            for url in (self.url, self.old_url):
+                with self.subTest(user=user, url=url):
+                    response = self.client.get(url)
+                    self.assertContains(response, 'your response is not needed')
+                    # The reference isn't told how the application was decided.
+                    self.assertNotIn('reject', response.content.decode().lower())
+                    response = self.client.post(url, self.response_data)
+                    self.assertContains(response, 'Reference request closed')
+        self.application.refresh_from_db()
+        self.assertIsNone(self.application.reference_response_datetime)
+        self.assertIsNone(self.application.reference_user)
 
     def test_completed_response_uses_recorded_account_after_email_reassignment(self):
         self.application.reference_email = 'alternate@example.com'
