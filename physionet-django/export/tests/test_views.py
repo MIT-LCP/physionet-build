@@ -1,5 +1,8 @@
+from html import unescape
+
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from django.utils.html import strip_tags
 from django.urls import reverse
 from rest_framework.test import APIClient
 from rest_framework import status
@@ -373,10 +376,17 @@ class TestCitationFields(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         return next(p for p in response.json() if p['slug'] == slug)
 
+    def plain_citation(self):
+        return unescape(strip_tags(self.project.citation_text('APA')))
+
     def test_list_includes_citation_and_publication(self):
         listed = self.get_listed('test-citation-project')
 
-        self.assertEqual(listed['citation'], self.project.citation_text('APA'))
+        # The page citation is HTML; the API returns it as plain text, like the other two citations.
+        self.assertIn('<i>', self.project.citation_text('APA'))
+        self.assertEqual(listed['citation'], self.plain_citation())
+        self.assertNotIn('<', listed['citation'])
+        self.assertNotIn('&amp;', listed['citation'])
         self.assertLess(listed['citation'].index('Smith'), listed['citation'].index('Jones'))
         self.assertIn('10.13026/test-citation-project', listed['citation'])
         self.assertEqual(listed['publication'], {'citation': 'Original paper for test-citation-project.',
@@ -387,7 +397,7 @@ class TestCitationFields(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         listed = next(p for p in response.json() if p['slug'] == 'test-citation-project')
 
-        self.assertEqual(listed['citation'], self.project.citation_text('APA'))
+        self.assertEqual(listed['citation'], self.plain_citation())
         self.assertIsNotNone(listed['publication'])
 
     def test_no_publication(self):
@@ -398,14 +408,24 @@ class TestCitationFields(TestCase):
     def test_no_authors(self):
         self.project.authors.all().delete()
 
-        self.assertEqual(self.get_listed('test-citation-project')['citation'], '')
+        self.assertIsNone(self.get_listed('test-citation-project')['citation'])
 
+    @override_settings(PLATFORM_WIDE_CITATION={'APA': 'Platform citation.', 'BibTeX': None})
     def test_citations_hidden_when_the_page_hides_them(self):
         PublishedProject.objects.filter(pk=self.project.pk).update(display_publications=False)
         listed = self.get_listed('test-citation-project')
 
-        self.assertEqual(listed['citation'], '')
+        self.assertIsNone(listed['citation'])
         self.assertIsNone(listed['publication'])
+        self.assertIsNone(listed['platform_citation'])
+
+    @override_settings(PLATFORM_WIDE_CITATION={'APA': 'Platform citation.', 'BibTeX': None})
+    def test_platform_citation_on_each_project(self):
+        self.assertEqual(self.get_listed('test-citation-project')['platform_citation'], 'Platform citation.')
+
+    @override_settings(PLATFORM_WIDE_CITATION={'APA': None, 'BibTeX': None})
+    def test_platform_citation_is_null_when_not_configured(self):
+        self.assertIsNone(self.get_listed('test-citation-project')['platform_citation'])
 
     def test_list_queries_do_not_grow_with_projects(self):
         from django.db import connection

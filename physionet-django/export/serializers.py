@@ -1,4 +1,8 @@
+from html import unescape
+
+from django.conf import settings
 from django.urls import reverse
+from django.utils.html import strip_tags
 
 from rest_framework import serializers
 
@@ -110,6 +114,7 @@ class PublishedProjectSerializer(ProjectFieldsMixin, serializers.ModelSerializer
     source_url = serializers.SerializerMethodField()
     citation = serializers.SerializerMethodField()
     publication = serializers.SerializerMethodField()
+    platform_citation = serializers.SerializerMethodField()
 
     class Meta:
         model = PublishedProject
@@ -134,6 +139,7 @@ class PublishedProjectSerializer(ProjectFieldsMixin, serializers.ModelSerializer
             'source_url',
             'citation',
             'publication',
+            'platform_citation',
         )
 
     def get_publish_date(self, obj):
@@ -146,11 +152,12 @@ class PublishedProjectSerializer(ProjectFieldsMixin, serializers.ModelSerializer
         return obj.doi
 
     def get_citation(self, obj):
-        """The APA citation shown on the project page, or '' when the page shows none."""
+        """The APA citation shown on the project page as plain text, or None when the page shows none."""
         # citation_text needs at least one author
         if not obj.display_publications or not obj.authors.all():
-            return ''
-        return obj.citation_text('APA')
+            return None
+        # citation_text is escaped HTML for the page (e.g. <i>...</i> and &amp;)
+        return unescape(strip_tags(obj.citation_text('APA')))
 
     def get_publication(self, obj):
         """The original publication shown on the project page, as {'citation', 'url'}, or None."""
@@ -162,6 +169,12 @@ class PublishedProjectSerializer(ProjectFieldsMixin, serializers.ModelSerializer
         if publication is None:
             return None
         return {'citation': publication.citation, 'url': publication.url}
+
+    def get_platform_citation(self, obj):
+        """The standard citation for the platform shown on the project page, or None."""
+        if not obj.display_publications:
+            return None
+        return settings.PLATFORM_WIDE_CITATION['APA'] or None
 
 
 class ProjectVersionsSerializer(serializers.ModelSerializer):
