@@ -379,3 +379,25 @@ class TestUsageMetrics(MetricsTestCase):
         self.assertEqual(approved['percentage'], 50.0)
         self.assertFalse(overview['show_percentage'])
         self.assertContains(response, '50.00% of all viewers')
+
+    def test_viewers_by_resource_type_and_access_policy(self):
+        software = PublishedProject.objects.filter(resource_type_id=1).first()
+        self.create_log(software, self.coauthor, self.when)
+        self.create_log(software, self.viewer, self.when)
+        credentialed = PublishedProject.objects.filter(resource_type_id=0).exclude(
+            core_project=self.dataset.core_project).first()
+        PublishedProject.objects.filter(pk=self.dataset.pk).update(access_policy=0)
+        PublishedProject.objects.filter(pk=self.version.pk).update(access_policy=0)
+        PublishedProject.objects.filter(pk=credentialed.pk).update(access_policy=2)
+        self.create_log(credentialed, self.viewer, self.when)
+
+        metrics = self.metrics()
+        # Every viewer is counted once per resource type, out of all three project viewers.
+        self.assertEqual(metrics['What kinds of resources do people view?'], [
+            {'label': 'Datasets', 'count': 2, 'percentage': 66.67},
+            {'label': 'Software', 'count': 2, 'percentage': 66.67},
+        ])
+        self.assertEqual(metrics['Are the datasets people view open, restricted or credentialed?'], [
+            {'label': 'Open', 'count': 2, 'percentage': 100.0},
+            {'label': 'Credentialed', 'count': 1, 'percentage': 50.0},
+        ])

@@ -11,6 +11,7 @@ from django.db.models import BooleanField, Case, Count, Max, Min, OuterRef, Q, S
 from django.http import HttpResponse
 from django.utils import timezone
 
+from project.enums import AccessPolicy
 from project.models import AccessLog, ActiveProject, Author, DataAccessRequest, PublishedAuthor, PublishedProject
 from user.models import COUNTRIES, CredentialApplication, User
 
@@ -153,6 +154,47 @@ def _account_age(users, start_date, end_date):
             for label, count in counts] if total else []
 
 
+RESOURCE_TYPE_LABELS = {'Database': 'Datasets', 'Challenge': 'Challenges', 'Model': 'Models'}
+
+
+def _viewers_by_resource_type(start_date, end_date):
+    projects = PublishedProject.objects.all()
+    logs = project_logs(projects, start_date, end_date)
+    total = logs.order_by().values('user_id').distinct().count()
+    rows = (projects.filter(logs__pk__in=logs.values('pk')).order_by().values('resource_type__name')
+            .annotate(count=Count('logs__user', distinct=True)).order_by('-count', 'resource_type__name'))
+    return {
+        'key': 'viewed_resource_types', 'title': 'What kinds of resources do people view?',
+        'description': ('Unique registered viewers of each resource type, counting every published project rather '
+                        'than datasets only. A person may view several resource types, so the rows can add up to '
+                        'more than 100%.'),
+        'period_note': ('Each viewer is counted once per bar over the whole period. A person may view several '
+                        "kinds of resources, so the bars don't add up to the total number of viewers."),
+        'label_header': 'Resource type', 'percentage_header': 'All registered project viewers (%)',
+        'rows': [{'label': RESOURCE_TYPE_LABELS.get(row['resource_type__name'], row['resource_type__name']),
+                  'count': row['count'], 'percentage': round(100 * row['count'] / total, 2)} for row in rows],
+    }
+
+
+def _viewers_by_access_policy(datasets, logs, viewer_count):
+    labels = {value: label.capitalize() for value, label in AccessPolicy.choices()}
+    rows = (datasets.filter(logs__pk__in=logs.values('pk')).order_by().values('access_policy')
+            .annotate(count=Count('logs__user', distinct=True)).order_by('-count', 'access_policy'))
+    return {
+        'key': 'access_policy', 'title': 'Are the datasets people view open, restricted or credentialed?',
+        'description': ('Unique registered dataset viewers by the access policy of the datasets they viewed. '
+                        'A person may view datasets with different policies, so the rows can add up to more '
+                        'than 100%. Open datasets can be viewed without an account, so their viewers are '
+                        'undercounted compared with restricted and credentialed datasets.'),
+        'period_note': ('Each viewer is counted once per bar over the whole period. A person may view datasets '
+                        "with different policies, so the bars don't add up to the total number of viewers. "
+                        'Open datasets can be viewed without an account, so their viewers are undercounted.'),
+        'label_header': 'Access policy',
+        'rows': [{'label': labels[row['access_policy']], 'count': row['count'],
+                  'percentage': round(100 * row['count'] / viewer_count, 2)} for row in rows],
+    }
+
+
 def usage_metrics(start_date, end_date):
     datasets = PublishedProject.objects.filter(resource_type_id=0)
     logs = dataset_logs(start_date, end_date)
@@ -189,6 +231,8 @@ def usage_metrics(start_date, end_date):
                    'percentage': round(100 * count / viewer_count, 2)
                    if label == 'Viewers with an approved credential application' and viewer_count else None}
                   for label, count in overview]},
+        _viewers_by_resource_type(start_date, end_date),
+        _viewers_by_access_policy(datasets, logs, viewer_count),
         {'key': 'top_datasets', 'title': 'Most accessed datasets',
          'description': ('Top 10 by unique registered viewers, combining all versions. '
                          'A person may view multiple datasets.'),
