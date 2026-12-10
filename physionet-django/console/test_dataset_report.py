@@ -1,0 +1,94 @@
+import csv
+from datetime import date, datetime
+from io import StringIO
+
+from django.urls import reverse
+from django.utils import timezone
+
+from console.dataset_report import dataset_report
+from console.metrics_test_utils import MetricsTestCase
+from project.models import DataAccessRequest, DUASignature
+from user.models import User
+
+
+class TestDatasetReport(MetricsTestCase):
+    def setUp(self):
+        super().setUp()
+        # The demo data may already grant access to these versions; count only what each test creates.
+        DUASignature.objects.filter(project__in=[self.dataset, self.version]).delete()
+        DataAccessRequest.objects.filter(project__in=[self.dataset, self.version]).delete()
+        self.params = {'dataset': self.dataset.slug, 'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+
+    def sign(self, user, project, when=None):
+        signature = DUASignature.objects.create(project=project, user=user)
+        DUASignature.objects.filter(pk=signature.pk).update(sign_datetime=when or self.when)
+
+    def report(self):
+        return dataset_report([self.dataset, self.version], date(2020, 1, 1), date(2020, 12, 31))
+
+    def overview(self, report):
+        return {row['label']: row['count'] for row in report['sections'][0]['rows']}
+
+    def test_grants_count_signatures_and_approved_requests_within_the_dates(self):
+        self.sign(self.viewer, self.dataset)
+        self.sign(self.viewer, self.version)
+        self.create_request(self.other, project=self.version)
+        self.create_request(self.coauthor, status=DataAccessRequest.REJECT_REQUEST_VALUE)
+        self.sign(self.coauthor, self.dataset, timezone.make_aware(datetime(2019, 12, 31)))
+        report = self.report()
+        self.assertEqual(self.overview(report)['Unique users granted access'], 2)
+        june = dict(zip(report['trend']['headers'], report['trend']['rows'][5]))
+        self.assertEqual(june['Access grants'], 3)
+        self.assertEqual(june['Unique users granted access'], 2)
+
+    def test_site_visits_separate_granted_users_and_versions(self):
+        self.sign(self.viewer, self.dataset)
+        self.create_log(self.dataset, self.viewer, self.when)
+        self.create_log(self.version, self.coauthor, self.when)
+        report = self.report()
+        overview = self.overview(report)
+        # The shared fixture also logs the viewer on both versions and the other user on the test version.
+        self.assertEqual(overview['Users granted access who opened the dataset page (site)'], 1)
+        self.assertEqual(overview['Registered users who opened the dataset page (site)'], 3)
+        visits = next(section for section in report['sections'] if section['key'] == 'version_visits')
+        self.assertEqual({row['label']: row['count'] for row in visits['rows']},
+                         {self.dataset.version: 1, self.version.version: 3})
+
+    def test_new_and_existing_accounts_among_users_granted_access(self):
+        User.objects.filter(pk=self.viewer.pk).update(join_date=date(2020, 3, 1))
+        User.objects.filter(pk=self.other.pk).update(join_date=date(2019, 3, 1))
+        self.sign(self.viewer, self.dataset)
+        self.sign(self.other, self.dataset)
+        ages = next(section for section in self.report()['sections'] if section['key'] == 'account_age')
+        self.assertEqual([row['count'] for row in ages['rows']], [1, 1])
+
+    def test_page_charts_and_csv_for_sharing_hide_small_counts(self):
+        self.sign(self.viewer, self.dataset)
+        self.sign(self.other, self.version)
+        self.client.force_login(self.admin)
+        url = reverse('dataset_report_stats')
+        page = self.client.get(url, self.params)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'Who was granted access to a dataset, and how did they use it?')
+        for key in ('country', 'sector', 'category', 'account_age', 'version_visits', 'version_downloads'):
+            self.assertContains(page, f'data-metrics-chart="dataset-{key}-period"')
+        rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(
+            self.client.get(url, {**self.params, 'export': 'csv'}).content.decode()))}
+        self.assertEqual(rows['Unique users granted access'], '2')
+        shared = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(
+            self.client.get(url, {**self.params, 'export': 'csv-shared'}).content.decode()))}
+        self.assertEqual(shared['Unique users granted access'], '<5')
+        self.assertEqual(self.client.get(url, {**self.params, 'export': 'monthly'}).status_code, 200)
+
+    def test_form_without_a_dataset_shows_only_the_form_and_bad_dates_are_rejected(self):
+        self.client.force_login(self.admin)
+        url = reverse('dataset_report_stats')
+        empty = self.client.get(url)
+        self.assertEqual(empty.status_code, 200)
+        self.assertNotIn('sections', empty.context)
+        bad = self.client.get(url, {**self.params, 'start_date': '2020-12-31', 'end_date': '2020-01-01'})
+        self.assertEqual(bad.status_code, 400)
+
+    def test_page_requires_stats_permission(self):
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.get(reverse('dataset_report_stats'), self.params).status_code, 403)

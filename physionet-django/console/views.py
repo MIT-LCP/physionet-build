@@ -12,6 +12,9 @@ from background_task import background
 from console.tasks import associated_task, get_associated_tasks
 from console.access_trends import ACCESS_DESCRIPTION, access_record_dates, approved_user_trends, pending_request_trend
 from console.credential_charts import credential_chart_panels
+from console.dataset_report import (
+    DATASET_REPORT_DESCRIPTION, DatasetReportForm, dataset_report, dataset_report_csv,
+)
 from console.credential_metrics import (
     credential_annual_report, credential_annual_stats, credential_reapplication_csv, credential_summary_report,
 )
@@ -5415,13 +5418,13 @@ def _account_age_pie(section, start, end, empty_label=None):
         section['pie_chart']['empty_label'] = empty_label
 
 
-def _period_bar_chart(section, start, end, limit=None, other_label='Other'):
+def _period_bar_chart(section, start, end, limit=None, other_label='Other', prefix='usage'):
     """Chart the period totals of the rows with information, before the table is paginated."""
     rows = section['rows']
     if limit and len(rows) > limit:
         rows = rows[:limit] + [{'label': f'{other_label} ({len(rows) - limit})',
                                 'count': sum(row['count'] for row in rows[limit:])}]
-    section['period_chart_id'] = f"usage-{section['key']}-period"
+    section['period_chart_id'] = f"{prefix}-{section['key']}-period"
     section['period_chart_query'] = _export_query(start, end, f"{section['key']}-period")
     section['period_chart'] = {
         'type': 'horizontal-bar', 'integer': True, 'legend': False,
@@ -5687,6 +5690,66 @@ def user_stats(request):
         'credentialed_profile': credentialed_profile(),
         'trend_export_query': _export_query(start, end, 'monthly'),
         'total_export_query': _export_query(start, end, 'total-monthly'),
+    })
+
+
+@console_permission_required('project.can_view_stats')
+def dataset_report_stats(request):
+    form = DatasetReportForm(request.GET or None)
+    context = {'form': form, 'report_title': 'Dataset report', 'report_description': DATASET_REPORT_DESCRIPTION}
+    if not form.is_bound:
+        return render(request, 'console/dataset_report.html', context)
+    if not form.is_valid():
+        return render(request, 'console/dataset_report.html', context, status=400)
+    projects = form.cleaned_data['projects']
+    start, end = form.cleaned_data['start_date'], form.cleaned_data['end_date']
+    report = dataset_report(projects, start, end)
+    sections = usage_sections(report['sections'], 'access')
+    by_key = {section['key']: section for section in sections}
+    query = {'dataset': form.cleaned_data['dataset'], 'start_date': start.isoformat(), 'end_date': end.isoformat()}
+    slug = projects[0].slug
+
+    export = request.GET.get('export')
+    if export == 'monthly':
+        return report_csv(report['trend'])
+    if export in ('csv', 'csv-shared'):
+        shared = export == 'csv-shared'
+        return dataset_report_csv(sections, start, end, f"{slug}-report{'-shared' if shared else ''}.csv", shared)
+    period_exports = {f'{key}-period': key for key in by_key if key != 'overview'}
+    if export in period_exports:
+        key = period_exports[export]
+        return dataset_report_csv([by_key[key]], start, end, f'{slug}-{key}.csv')
+
+    params, _, _ = _page_params(request, start, end)
+    for section in sections:
+        key = section['key']
+        if key in ('country', 'sector', 'category', 'account_age'):
+            section['count_header'] = 'Users granted access'
+            section['percentage_header'] = 'All users granted access (%)'
+            section['unavailable_label'] = 'Users granted access'
+        if section['has_coverage']:
+            _split_coverage(section)
+            share = ('percentage unavailable' if section.get('coverage_percentage') is None
+                     else f"{section['coverage_percentage']:.2f}%")
+            section['period_note'] = (
+                f"Each person is counted once over the whole period. Information available for "
+                f"{section['coverage_count']} / {section['coverage_total']} users granted access ({share}); "
+                'people without it are not shown.')
+        if key != 'overview':
+            section['chart_label'] = (f"{section['count_header']} over the selected period. "
+                                      'Exact values are in the table below.')
+            _period_bar_chart(section, start, end, limit=10 if key == 'country' else None,
+                              other_label='Other countries', prefix='dataset')
+            section['period_chart_query'] = urlencode({**query, 'export': f'{key}-period'})
+            section['collapse_table'] = True
+        if key == 'country':
+            _country_table(request, section, params, 'dataset-users-by-country')
+    return render(request, 'console/dataset_report.html', {
+        **context, 'sections': sections, 'report': report['trend'], 'start_date': start, 'end_date': end,
+        'trend_export_query': urlencode({**query, 'export': 'monthly'}),
+        'csv_query': urlencode({**query, 'export': 'csv'}),
+        'shared_csv_query': urlencode({**query, 'export': 'csv-shared'}),
+        'open_access': all(project.access_policy == AccessPolicy.OPEN for project in projects),
     })
 
 
