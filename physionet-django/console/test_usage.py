@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from console.usage import usage_metrics, usage_sections
-from project.models import AccessLog, PublishedProject
+from project.models import AccessLog, CitingWork, CitingWorksRefresh, PublishedProject
 from user.models import CredentialApplication, User
 
 
@@ -401,3 +401,46 @@ class TestUsageMetrics(MetricsTestCase):
             {'label': 'Open', 'count': 2, 'percentage': 100.0},
             {'label': 'Credentialed', 'count': 1, 'percentage': 50.0},
         ])
+
+    def test_citations_by_kind_and_most_cited_datasets(self):
+        other = PublishedProject.objects.filter(resource_type_id=0).exclude(
+            core_project=self.dataset.core_project).first()
+        for index, (project, published, cites_dataset, cites_publication) in enumerate([
+            (self.dataset, date(2020, 3, 1), True, False),
+            (self.dataset, date(2020, 4, 1), True, True),
+            (self.dataset, date(2020, 5, 1), False, True),
+            (other, date(2020, 6, 1), True, False),
+            # Outside the selected dates, or without a date: not counted.
+            (self.dataset, date(2019, 12, 31), True, False),
+            (self.dataset, None, True, False),
+        ]):
+            CitingWork.objects.create(
+                core_project=project.core_project, openalex_id=f'W{index}', title=f'Work {index}',
+                publication_date=published, cites_dataset=cites_dataset, cites_publication=cites_publication)
+        CitingWorksRefresh.objects.create(core_project=self.dataset.core_project, refresh_datetime=self.when,
+                                          fetch_datetime=self.when)
+
+        metrics = self.metrics()
+        self.assertEqual(metrics['Do papers cite the dataset or its original publication?'], [
+            {'label': 'The dataset only', 'count': 2, 'percentage': 50.0},
+            {'label': 'The original publication only', 'count': 1, 'percentage': 25.0},
+            {'label': 'Both the dataset and the publication', 'count': 1, 'percentage': 25.0},
+        ])
+        self.assertEqual(metrics['Which datasets are cited most?'], [
+            {'label': self.dataset.slug, 'count': 3, 'percentage': None},
+            {'label': other.slug, 'count': 1, 'percentage': None},
+        ])
+
+        self.client.force_login(self.admin)
+        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+        page = self.client.get(reverse('usage_stats'), params)
+        self.assertContains(page, 'id="usage-citation_kinds-period"')
+        self.assertContains(page, 'Citations have been retrieved from OpenAlex for 1 / ')
+        html = page.content.decode()
+        # Citations come after the viewer sections.
+        self.assertLess(html.index('Dataset viewers by account age'), html.index('Which datasets are cited most?'))
+        exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'cited_datasets-period'})
+        self.assertEqual(exported['Content-Disposition'],
+                         'attachment; filename="usage-cited_datasets-period-stats.csv"')
+        rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(exported.content.decode()))}
+        self.assertEqual(rows, {self.dataset.slug: '3', other.slug: '1'})

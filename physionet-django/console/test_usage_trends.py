@@ -300,9 +300,13 @@ class TestUsageTrends(MetricsTestCase):
         self.client.force_login(self.admin)
         params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
         page = self.client.get(reverse('usage_stats'), params)
-        self.assertEqual(page.context['sections'][-1]['title'], 'Dataset viewers by account age')
+        # Account age is the last viewer section; only the citation sections follow it.
+        titles = [section['title'] for section in page.context['sections']]
+        self.assertEqual(titles[-3:], ['Dataset viewers by account age',
+                                       'Do papers cite the dataset or its original publication?',
+                                       'Which datasets are cited most?'])
         # The account age table is shown without a chart.
-        self.assertNotIn('pie_chart', page.context['sections'][-1])
+        self.assertNotIn('pie_chart', page.context['sections'][-3])
         self.assertNotContains(page, 'data-metrics-chart="usage-account-age"')
         self.assertNotContains(page, 'Show account age table')
         self.assertContains(page, 'Account creation period')

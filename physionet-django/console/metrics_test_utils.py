@@ -10,7 +10,8 @@ from django.core.cache import cache
 
 from console.credential_metrics import ANNUAL_STATS_CACHE_KEY
 from console.usage import usage_metrics
-from project.models import AccessLog, ActiveProject, Author, DataAccessRequest, PublishedAuthor, PublishedProject
+from project.models import (AccessLog, ActiveProject, Author, CitingWork, DataAccessRequest, PublishedAuthor,
+                            PublishedProject)
 from user.models import CredentialApplication, User
 
 
@@ -25,6 +26,7 @@ class MetricsTestCase(TestCase):
     @classmethod
     def setUpTestData(cls):
         AccessLog.objects.all().delete()
+        CitingWork.objects.all().delete()
         DataAccessRequest.objects.all().delete()
         ActiveProject.objects.update(submission_datetime=None)
         PublishedProject.objects.update(submission_datetime=None)

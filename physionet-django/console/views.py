@@ -5443,14 +5443,15 @@ def usage_stats(request):
         key = 'versions' if export == 'versions-monthly' else 'datasets'
         return usage_trends_csv(trends[key], f'usage-{key}-monthly-stats.csv')
     if export in ('category-period', 'country-period', 'top_datasets-period', 'versions-period',
-                  'viewed_resource_types-period', 'access_policy-period'):
+                  'viewed_resource_types-period', 'access_policy-period', 'citation_kinds-period',
+                  'cited_datasets-period'):
         key = export.removesuffix('-period')
         return _sections_csv([by_key[key]], start, end, f'usage-{key}-period-stats.csv')
     if export == 'csv':
         return _sections_csv(sections, start, end, 'usage-stats.csv')
 
     params, export_query, trend_export_query = _page_params(request, start, end)
-    order = {'top_datasets': 1, 'account_age': 2}
+    order = {'top_datasets': 1, 'account_age': 2, 'citation_kinds': 3, 'cited_datasets': 3}
     sections = sorted((section for section in sections if not section.get('csv_only')),
                       key=lambda section: order.get(section['key'], 0))
     dataset_trends = usage_dataset_trends(start, end, usage_trend, rankings('top_datasets'), rankings('versions'))
@@ -5468,7 +5469,7 @@ def usage_stats(request):
                 'Top 10 dataset versions by unique registered viewers' if key == 'versions'
                 else 'Top 10 datasets by unique registered viewers')
             _period_bar_chart(section, start, end)
-        if key in ('viewed_resource_types', 'access_policy'):
+        if key in ('viewed_resource_types', 'access_policy', 'citation_kinds', 'cited_datasets'):
             _period_bar_chart(section, start, end)
         if key == 'category':
             section['category_trend'] = usage_category_trend(start, end, usage_trend, demographics)

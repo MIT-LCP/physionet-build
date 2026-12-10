@@ -12,7 +12,8 @@ from django.http import HttpResponse
 from django.utils import timezone
 
 from project.enums import AccessPolicy
-from project.models import AccessLog, ActiveProject, Author, DataAccessRequest, PublishedAuthor, PublishedProject
+from project.models import (AccessLog, ActiveProject, Author, CitingWork, CitingWorksRefresh, DataAccessRequest,
+                            PublishedAuthor, PublishedProject)
 from user.models import COUNTRIES, CredentialApplication, User
 
 
@@ -195,6 +196,49 @@ def _viewers_by_access_policy(datasets, logs, viewer_count):
     }
 
 
+def citation_metrics(start_date, end_date):
+    """Works citing published datasets, by the publication date reported by OpenAlex."""
+    datasets = PublishedProject.objects.filter(resource_type_id=0)
+    core_ids = datasets.values('core_project_id')
+    works = CitingWork.objects.filter(core_project_id__in=core_ids, publication_date__gte=start_date,
+                                      publication_date__lte=end_date)
+    kinds = works.aggregate(
+        dataset=Count('pk', filter=Q(cites_dataset=True, cites_publication=False)),
+        publication=Count('pk', filter=Q(cites_dataset=False, cites_publication=True)),
+        both=Count('pk', filter=Q(cites_dataset=True, cites_publication=True)),
+    )
+    total = sum(kinds.values())
+    top = list(works.order_by().values('core_project_id').annotate(count=Count('pk'))
+               .order_by('-count', 'core_project_id')[:10])
+    slugs = dict(datasets.filter(core_project_id__in=[row['core_project_id'] for row in top], is_latest_version=True)
+                 .values_list('core_project_id', 'slug'))
+    fetched = CitingWorksRefresh.objects.filter(core_project_id__in=core_ids, fetch_datetime__isnull=False).count()
+    dataset_count = datasets.order_by().values('core_project_id').distinct().count()
+    coverage = (f'Citations have been retrieved from OpenAlex for {fetched} / {dataset_count} datasets; '
+                'the others are not counted. ')
+    description = ('Works citing a dataset, as reported by OpenAlex, counted by their publication date. '
+                   'Citations are retrieved for a dataset when its page is viewed, and refreshed weekly. '
+                   'Works without a publication date are not counted. ')
+    labels = {'dataset': 'The dataset only', 'publication': 'The original publication only',
+              'both': 'Both the dataset and the publication'}
+    return [
+        {'key': 'citation_kinds', 'title': 'Do papers cite the dataset or its original publication?',
+         'description': description + 'A work citing several datasets is counted once for each dataset.',
+         'period_note': coverage + 'Works published within the selected dates.',
+         'label_header': 'Cited', 'count_header': 'Citing works', 'percentage_header': 'All citing works (%)',
+         'chart_label': 'Citing works published within the selected dates. Exact values are in the table below.',
+         'rows': [{'label': labels[kind], 'count': kinds[kind], 'percentage': round(100 * kinds[kind] / total, 2)}
+                  for kind in labels] if total else []},
+        {'key': 'cited_datasets', 'title': 'Which datasets are cited most?',
+         'description': description + 'Top 10 datasets, combining all versions.',
+         'period_note': coverage + 'Works published within the selected dates. A work may cite several datasets.',
+         'label_header': 'Dataset', 'count_header': 'Citing works', 'show_percentage': False,
+         'chart_label': 'Citing works published within the selected dates. Exact values are in the table below.',
+         'rows': [{'label': slugs.get(row['core_project_id'], str(row['core_project_id'])), 'count': row['count'],
+                   'percentage': None} for row in top]},
+    ]
+
+
 def usage_metrics(start_date, end_date):
     datasets = PublishedProject.objects.filter(resource_type_id=0)
     logs = dataset_logs(start_date, end_date)
@@ -250,6 +294,7 @@ def usage_metrics(start_date, end_date):
         {'key': 'account_age', 'title': 'Dataset viewers by account age',
          'description': 'New means the account was created during the selected dates, not first use of a dataset.',
          'rows': _account_age(viewers, start_date, end_date)},
+        *citation_metrics(start_date, end_date),
     ]
 
 
