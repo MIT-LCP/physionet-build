@@ -45,10 +45,6 @@ class TestUsageMetrics(MetricsTestCase):
         self.assertEqual(categories, {'Industry Researcher': 1, 'No approved credential application': 1})
         self.assertEqual(self.overview(metrics)['Viewers with an approved credential application'], 1)
 
-    def test_course_use_is_declared_in_latest_approved_credential(self):
-        rows = {row['label']: row['count'] for row in self.metrics()['Declared course use']}
-        self.assertEqual(rows, {'I am taking a course using the data': 1, 'No approved credential application': 1})
-
     def test_excludes_other_content_types_and_orphaned_logs(self):
         self.create_log(self.active, self.coauthor, self.when)
         AccessLog.objects.create(
@@ -262,7 +258,7 @@ class TestUsageMetrics(MetricsTestCase):
         self.assertEqual(missing['coverage_percentage'], 0.0)
         self.assertIsNone(missing['rows'][0]['available_percentage'])
 
-    def test_usage_screen_hides_course_use_and_empty_percentage_columns_but_csv_keeps_course(self):
+    def test_usage_page_and_csv_leave_out_course_use_and_hide_empty_percentage_columns(self):
         self.client.force_login(self.admin)
         params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
         page = self.client.get(reverse('usage_stats'), params)
@@ -277,7 +273,8 @@ class TestUsageMetrics(MetricsTestCase):
         versions = sections['Registered viewers by dataset version']['rows']
         self.assertEqual([row['count'] for row in versions], [2, 1])
         exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'csv'})
-        self.assertContains(exported, 'Declared course use')
+        # Course use is in the credentialed users CSV on the users page instead.
+        self.assertNotContains(exported, 'Declared course use')
 
     def test_usage_country_summary_keeps_missing_groups_separate_and_csv_complete(self):
         from unittest.mock import patch

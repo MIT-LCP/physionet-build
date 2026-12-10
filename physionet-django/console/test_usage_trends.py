@@ -33,8 +33,7 @@ class TestUsageTrends(MetricsTestCase):
         self.create_log(PublishedProject.objects.filter(resource_type_id=1).first(), self.coauthor, jan)
         report = usage_trends(date(2020, 1, 1), date(2020, 3, 31))
         self.assertEqual(report['rows'], [
-            ['2020-01', 1, 2, 'Full month'], ['2020-02', 0, 0, 'Full month'],
-            ['2020-03', 2, 2, 'Full month'],
+            ['2020-01', 1, 'Full month'], ['2020-02', 0, 'Full month'], ['2020-03', 2, 'Full month'],
         ])
         self.assertEqual(report['charts'][0]['chart']['series'][0]['values'], [1, 0, 2])
         self.assertEqual(len(report['charts']), 1)
@@ -44,7 +43,7 @@ class TestUsageTrends(MetricsTestCase):
         self.create_log(self.dataset, self.viewer, timezone.make_aware(datetime(2019, 12, 31)),
                         timezone.make_aware(datetime(2020, 3, 1)))
         report = usage_trends(date(2020, 1, 1), date(2020, 3, 31))
-        self.assertTrue(all(row[1:3] == [0, 0] for row in report['rows']))
+        self.assertTrue(all(row[1] == 0 for row in report['rows']))
         summary = usage_metrics(date(2020, 1, 1), date(2020, 3, 31))
         overview = {row['label']: row['count'] for row in summary[0]['rows']}
         self.assertEqual(overview['Unique registered dataset viewers'], 0)
@@ -57,15 +56,15 @@ class TestUsageTrends(MetricsTestCase):
             self.create_log(self.dataset, self.other, datetime(2020, 1, 1, 5, 30, tzinfo=dt_timezone.utc))
             self.create_log(self.dataset, self.coauthor, datetime(2020, 2, 1, 5, tzinfo=dt_timezone.utc))
             report = usage_trends(date(2020, 1, 1), date(2020, 1, 31))
-        self.assertEqual(report['rows'], [['2020-01', 1, 1, 'Full month']])
+        self.assertEqual(report['rows'], [['2020-01', 1, 'Full month']])
 
     def test_partial_months_and_empty_selection(self):
         report = usage_trends(date(2010, 1, 10), date(2010, 3, 20))
-        self.assertEqual([row[3] for row in report['rows']], ['Partial month', 'Full month', 'Partial month'])
+        self.assertEqual([row[2] for row in report['rows']], ['Partial month', 'Full month', 'Partial month'])
         self.assertEqual(report['charts'][0]['chart']['partial'], [True, False, True])
         with patch('console.usage_trends.timezone.localdate', return_value=date(2020, 6, 15)):
             current = usage_trends(date(2020, 6, 1), date(2020, 6, 30))
-        self.assertEqual(current['rows'][0][3], 'Partial month')
+        self.assertEqual(current['rows'][0][2], 'Partial month')
 
     def test_page_chart_table_and_csv_share_values_and_permissions(self):
         url = reverse('usage_stats')
@@ -84,7 +83,9 @@ class TestUsageTrends(MetricsTestCase):
         self.assertNotContains(page, '<details open')
         self.assertContains(page, 'data-metrics-chart="usage-monthly-viewers"')
         self.assertNotContains(page, 'data-metrics-chart="usage-monthly-sessions"')
-        self.assertIn('Sessions started', rows[0])
+        # Sessions depend on LOG_TIMEDELTA rather than on use, so they aren't reported at all.
+        self.assertNotIn('Sessions started', rows[0])
+        self.assertNotContains(page, 'Sessions started')
         invalid = self.client.get(url, {'start_date': 'bad', 'export': 'monthly'})
         self.assertEqual(invalid.status_code, 400)
         self.assertNotIn('Content-Disposition', invalid)

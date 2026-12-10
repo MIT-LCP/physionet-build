@@ -5452,8 +5452,7 @@ def usage_stats(request):
 
     params, export_query, trend_export_query = _page_params(request, start, end)
     order = {'top_datasets': 1, 'account_age': 2, 'citation_kinds': 3, 'cited_datasets': 3}
-    sections = sorted((section for section in sections if not section.get('csv_only')),
-                      key=lambda section: order.get(section['key'], 0))
+    sections = sorted(sections, key=lambda section: order.get(section['key'], 0))
     dataset_trends = usage_dataset_trends(start, end, usage_trend, rankings('top_datasets'), rankings('versions'))
     demographics = usage_monthly_demographics(start, end, usage_trend)
     for section in sections:

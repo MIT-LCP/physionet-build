@@ -93,8 +93,6 @@ def _viewer_demographic(users, field, labels, title, population='viewers'):
     definitions = {
         'credential_country': 'Countries are institutional countries, not nationalities or inferred locations.',
         'credential_category': 'Researcher categories are self-reported during credentialing.',
-        'credential_course': 'Course use is self-reported during credentialing and does not establish how '
-                             'any particular dataset was used.',
     }
     return {
         'key': field.removeprefix('credential_'), 'title': title, 'population': population,
@@ -284,9 +282,6 @@ def usage_metrics(start_date, end_date):
                    'percentage': round(row['count'] * 100 / viewer_count, 2)} for row in top_datasets]},
         _viewer_demographic(viewers, 'credential_country', countries, 'Dataset viewers by country'),
         _viewer_demographic(viewers, 'credential_category', categories, 'Dataset viewers by researcher category'),
-        {**_viewer_demographic(
-            viewers, 'credential_course', dict(CredentialApplication.COURSE_CATEGORIES), 'Declared course use'),
-         'csv_only': True},
         {'key': 'versions', 'title': 'Registered viewers by dataset version',
          'description': 'Unique registered file-access viewers per version. A person may appear in multiple versions.',
          'rows': [{'label': f"{row['slug']} / {row['version']}", 'count': row['count'], 'percentage': None}
