@@ -21,8 +21,6 @@ LOGGER = logging.getLogger(__name__)
 
 RESPONSE_ACTIONS = {0:'rejected', 1:'accepted'}
 
-logger = logging.getLogger(__name__)
-
 
 def create_notification(recipient, notification_type, message, url='', actor=None):
     """
@@ -44,7 +42,7 @@ def create_notification(recipient, notification_type, message, url='', actor=Non
             actor=actor,
         )
     except Exception:
-        logger.exception('Failed to create in-app notification for %s', recipient)
+        LOGGER.exception('Failed to create in-app notification for %s', recipient)
 
 
 def mailto_url(*recipients, **params):
