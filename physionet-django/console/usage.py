@@ -11,6 +11,8 @@ from django.db.models import BooleanField, Case, Count, Max, Min, OuterRef, Q, S
 from django.http import HttpResponse
 from django.utils import timezone
 
+from console.reporting import elapsed_days, median_days, percentile
+
 from project.enums import AccessPolicy
 from project.models import (AccessLog, ActiveProject, Author, CitingWork, CitingWorksRefresh, DataAccessRequest,
                             PublishedAuthor, PublishedProject)
@@ -310,6 +312,11 @@ def access_metrics(start_date, end_date):
         project__in=datasets, decision_datetime__gte=start, decision_datetime__lt=end,
         status=DataAccessRequest.REJECT_REQUEST_VALUE,
     )
+    decisions = DataAccessRequest.objects.filter(
+        project__in=datasets, decision_datetime__gte=start, decision_datetime__lt=end,
+        status__in=(DataAccessRequest.ACCEPT_REQUEST_VALUE, DataAccessRequest.REVOKED_VALUE,
+                    DataAccessRequest.REJECT_REQUEST_VALUE),
+    )
     overview = [
         ('Dataset access requests submitted', requests.count()),
         ('Unique dataset access requesters', requests.values('requester_id').distinct().count()),
@@ -325,15 +332,84 @@ def access_metrics(start_date, end_date):
          'rows': [{'label': label, 'count': count,
                    'percentage': None}
                   for label, count in overview]},
+        _request_outcomes(requests),
+        _decision_times(decisions),
+        _requested_datasets(requests),
         _viewer_demographic(approved_users, 'credential_country', countries,
                             'Approved dataset users by country', population='approved users'),
         _viewer_demographic(approved_users, 'credential_category', categories,
                             'Approved dataset users by researcher category', population='approved users'),
-        {'key': 'account_age', 'title': 'Approved dataset users by account age',
-         'description': ('Users approved during the selected dates. New means the account was created during '
-                         'those dates, not necessarily when access was requested.'),
-         'rows': _account_age(approved_users, start_date, end_date)},
     ]
+
+
+# Current status of a request, with the statuses each label covers. Revoked requests were approved first.
+REQUEST_OUTCOMES = (
+    ('Approved, including later revoked',
+     (DataAccessRequest.ACCEPT_REQUEST_VALUE, DataAccessRequest.REVOKED_VALUE)),
+    ('Rejected', (DataAccessRequest.REJECT_REQUEST_VALUE,)),
+    ('Withdrawn', (DataAccessRequest.WITHDRAWN_VALUE,)),
+    ('Still pending', (DataAccessRequest.PENDING_VALUE,)),
+)
+
+
+def _request_outcomes(requests):
+    """Follow the requests submitted in the period to their current status."""
+    counts = Counter(dict(requests.order_by().values_list('status').annotate(count=Count('pk'))))
+    total = sum(counts.values())
+    rows = []
+    for label, statuses in REQUEST_OUTCOMES:
+        count = sum(counts[status] for status in statuses)
+        rows.append({'label': label, 'count': count, 'percentage': round(100 * count / total, 2) if total else None})
+    return {
+        'key': 'outcomes', 'title': 'What happens to access requests?',
+        'description': ('Requests submitted during the selected dates, by their current status. Unlike the '
+                        'monthly chart, this follows one group of requests, so the approved share is the '
+                        'approval rate of that group. Recent requests may still be pending.'),
+        'label_header': 'Current status', 'count_header': 'Requests', 'percentage_header': 'Requests (%)',
+        'period_note': 'Requests submitted during the selected dates, by their current status.',
+        'chart_label': 'Access requests submitted during the selected dates, by current status. '
+                       'Exact values are in the table below.',
+        'rows': rows if total else [],
+    }
+
+
+def _decision_times(decisions, limit=10):
+    """Days from request to decision, overall and for the datasets with most decisions."""
+    days_by_dataset = {}
+    for slug, requested, decided in decisions.values_list('project__slug', 'request_datetime', 'decision_datetime'):
+        days = elapsed_days(requested, decided)
+        if days is not None:
+            days_by_dataset.setdefault(slug, []).append(days)
+    all_days = [days for values in days_by_dataset.values() for days in values]
+    busiest = sorted(days_by_dataset.items(), key=lambda pair: (-len(pair[1]), pair[0]))[:limit]
+    return {
+        'key': 'decision_time', 'title': 'How long does a decision take?',
+        'description': ('Days from the request to the approval or rejection, for decisions recorded during the '
+                        'selected dates. Withdrawn requests have no decision. Datasets combine all versions.'),
+        'label_header': 'Dataset (decisions)', 'count_header': 'Median days to decision', 'show_percentage': False,
+        'period_note': (f'Median days from request to decision, for the {limit} datasets with most decisions '
+                        'recorded during the selected dates.'),
+        'chart_label': 'Median days from request to decision by dataset. Exact values are in the table below.',
+        'table_note': (f'Overall: median {median_days(all_days)} days and 90th percentile '
+                       f'{percentile(all_days, 0.9)} days, across {len(all_days)} decisions.' if all_days else None),
+        'rows': [{'label': f'{slug} ({len(values)})', 'count': median_days(values), 'percentage': None}
+                 for slug, values in busiest],
+    }
+
+
+def _requested_datasets(requests):
+    rows = list(requests.order_by().values('project__slug').annotate(count=Count('pk'))
+                .order_by('-count', 'project__slug'))
+    total = sum(row['count'] for row in rows)
+    return {
+        'key': 'requested_datasets', 'title': 'Which datasets receive the most access requests?',
+        'description': 'Requests submitted during the selected dates, by dataset. Datasets combine all versions.',
+        'label_header': 'Dataset', 'count_header': 'Requests', 'percentage_header': 'Requests (%)',
+        'period_note': 'Requests submitted during the selected dates; dataset versions are combined.',
+        'chart_label': 'Access requests by dataset during the selected dates. Exact values are in the table below.',
+        'rows': [{'label': row['project__slug'], 'count': row['count'],
+                  'percentage': round(100 * row['count'] / total, 2)} for row in rows],
+    }
 
 
 def submissions_metrics(start_date, end_date):

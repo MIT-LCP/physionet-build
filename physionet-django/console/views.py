@@ -10,7 +10,9 @@ import notification.utility as notification
 from notification.utility import archive_notify
 from background_task import background
 from console.tasks import associated_task, get_associated_tasks
-from console.access_trends import ACCESS_DESCRIPTION, access_record_dates, approved_user_trends, pending_request_trend
+from console.access_trends import (
+    ACCESS_PAGE_DESCRIPTION, access_record_dates, approved_user_trends, pending_request_trend,
+)
 from console.credential_charts import credential_chart_panels
 from console.credential_metrics import (
     credential_annual_report, credential_annual_stats, credential_reapplication_csv, credential_summary_report,
@@ -5406,22 +5408,13 @@ def _country_table(request, section, params, anchor):
             section[f'{direction}_url'] = f'?{query.urlencode()}#{anchor}'
 
 
-def _account_age_pie(section, start, end, empty_label=None):
-    section['pie_export_query'] = _export_query(start, end, 'account-age')
-    section['pie_chart'] = {
-        'type': 'pie', 'series': [{'name': row['label'], 'values': [row['count']], 'color': color}
-                                  for row, color in zip(section['rows'], ['#2563eb', '#ea580c', '#64748b'])]}
-    if empty_label:
-        section['pie_chart']['empty_label'] = empty_label
-
-
-def _period_bar_chart(section, start, end, limit=None, other_label='Other'):
+def _period_bar_chart(section, start, end, limit=None, other_label='Other', prefix='usage'):
     """Chart the period totals of the rows with information, before the table is paginated."""
     rows = section['rows']
     if limit and len(rows) > limit:
         rows = rows[:limit] + [{'label': f'{other_label} ({len(rows) - limit})',
                                 'count': sum(row['count'] for row in rows[limit:])}]
-    section['period_chart_id'] = f"usage-{section['key']}-period"
+    section['period_chart_id'] = f"{prefix}-{section['key']}-period"
     section['period_chart_query'] = _export_query(start, end, f"{section['key']}-period")
     section['period_chart'] = {
         'type': 'horizontal-bar', 'integer': True, 'legend': False,
@@ -5581,7 +5574,7 @@ def access_request_stats(request):
     record_dates = access_record_dates()
     form = _metrics_form(request, record_dates)
     context = {'form': form, 'sections': None, 'record_dates': record_dates, 'report_title': 'Access requests',
-               'access_description': ACCESS_DESCRIPTION, 'report_group': 'access'}
+               'access_description': ACCESS_PAGE_DESCRIPTION, 'report_group': 'access'}
     if not form.is_valid():
         return render(request, 'console/access_stats.html', context, status=400)
     start, end = form.cleaned_data['start_date'], form.cleaned_data['end_date']
@@ -5593,8 +5586,10 @@ def access_request_stats(request):
 
     sections = usage_sections(access_metrics(start, end), 'access')
     by_key = {section['key']: section for section in sections}
-    if export == 'account-age':
-        return _sections_csv([by_key['account_age']], start, end, 'access-account-age-stats.csv')
+    period_exports = {f'{key}-period': key for key in by_key if key != 'overview'}
+    if export in period_exports:
+        key = period_exports[export]
+        return _sections_csv([by_key[key]], start, end, f'access-{key}-period-stats.csv')
     if export == 'csv':
         return _sections_csv(sections, start, end, 'access-request-stats.csv')
     demographics = approved_user_trends(start, end)
@@ -5603,9 +5598,6 @@ def access_request_stats(request):
     coverage_references = {}
     for section in sections:
         key = section['key']
-        if key == 'account_age':
-            section['pie_id'] = 'access-account-age'
-            _account_age_pie(section, start, end, 'No approved users in the selected period.')
         if key in ('country', 'category'):
             section['access_trend'] = demographics[key]
             section['access_trend_query'] = _export_query(start, end, key + '-monthly')
@@ -5617,6 +5609,24 @@ def access_request_stats(request):
                     section['coverage_reference'] = coverage_references[section['population']]
                 else:
                     coverage_references[section['population']] = section['title']
+        if key in ('country', 'category') and section['has_coverage']:
+            share = ('percentage unavailable' if section.get('coverage_percentage') is None
+                     else f"{section['coverage_percentage']:.2f}%")
+            section['period_note'] = (
+                f"Each approved user is counted once over the whole period. Information available for "
+                f"{section['coverage_count']} / {section['coverage_total']} approved users ({share}); "
+                'users without it are not shown.')
+            section['chart_label'] = ('Unique approved users over the selected period. '
+                                      'Exact values are in the table below.')
+        if key != 'overview':
+            limits = {'country': (10, 'Other countries'), 'requested_datasets': (10, 'Other datasets')}
+            limit, other_label = limits.get(key, (None, 'Other'))
+            _period_bar_chart(section, start, end, limit=limit, other_label=other_label, prefix='access')
+        if key in ('outcomes', 'decision_time', 'requested_datasets'):
+            section['collapse_table'] = True
+        if key == 'requested_datasets' and len(section['rows']) > 10:
+            section['rows'] = section['rows'][:10]
+            section['table_note'] = 'Top 10 datasets; the CSV includes every dataset.'
         if key == 'country':
             _country_table(request, section, params, 'approved-users-by-country')
     now = timezone.now()
@@ -5624,8 +5634,6 @@ def access_request_stats(request):
         'id', 'request_datetime', 'requester_id', 'status', 'project_id', 'project__slug', 'project__version'))
     return render(request, 'console/access_stats.html', {
         **context, 'sections': sections, 'export_query': export_query, 'trend_export_query': trend_export_query,
-        'access_profile_sections': [s for s in sections if not s.get('pie_chart')],
-        'access_account_age_sections': [s for s in sections if s.get('pie_chart')],
         'report': report, 'date_query': urlencode({'start_date': start.isoformat(), 'end_date': end.isoformat()}),
         **_access_queue_context(request, queue, now),
     })
