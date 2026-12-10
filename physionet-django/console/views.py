@@ -485,6 +485,13 @@ def can_manage_reviewer_access(user, project):
     return user == project.editor or user.has_perm('project.can_assign_editor')
 
 
+def can_reassign_editor(user, project):
+    """Whether the user may assign a different handling editor."""
+    return project.editor is not None and (
+        user == project.editor or user.has_perm('project.can_assign_editor')
+    )
+
+
 def can_manage_revision_deadline(user, project):
     """
     Whether the user may extend a project's revision deadline, or reopen
@@ -592,6 +599,7 @@ def submission_info_card_params(request,
         'hide_authors': anonymous.hide_authors if anonymous else False,
         'pending_reviewer_access_request': pending_reviewer_access_request,
         'can_manage_reviewer_access': can_manage_reviewer_access(request.user, project),
+        'can_reassign_editor': can_reassign_editor(request.user, project),
         'can_manage_revision_deadline': can_manage_revision_deadline(request.user, project),
         'reopen_requires_revision_deadline': (
             project.reopen_status() == SubmissionStatus.NEEDS_RESUBMISSION
@@ -679,16 +687,17 @@ def submission_info(request, project_slug):
                     access_request.requester.email))
     elif (
         'reassign_editor' in request.POST
-        and user == project.editor
+        and can_reassign_editor(user, project)
         and not project.submission_status == SubmissionStatus.ARCHIVED
     ):
         if reassign_editor_form.is_valid():
+            previous_editor = project.editor
             project.reassign_editor(reassign_editor_form.cleaned_data['editor'])
-            notification.editor_notify_new_project(project, user, reassigned=True)
+            notification.editor_reassigned_notify(project, user, previous_editor)
             messages.success(request, 'The editor has been reassigned')
             LOGGER.info("The editor for the project {0} has been reassigned from "
-                        "{1} to {2}".format(project, user,
-                                            reassign_editor_form.cleaned_data['editor']))
+                        "{1} to {2} by {3}".format(
+                            project, previous_editor, project.editor, user))
         else:
             messages.error(request, 'Invalid submission. See errors below.')
     elif (

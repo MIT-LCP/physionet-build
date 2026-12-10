@@ -1,0 +1,11 @@
+{% load i18n %}{% autoescape off %}{% filter wordwrap:70 %}
+{{ project_info }}
+
+Dear {{ editor }},
+
+{% if assigner_is_previous_editor %}You have reassigned this project to {{ project.editor.get_full_name }} as handling editor.{% else %}{{ user }} has reassigned this project to {{ project.editor.get_full_name }} as handling editor.{% endif %}
+
+{{ signature }}
+
+{{ footer }}
+{% endfilter %}{% endautoescape %}
