@@ -38,6 +38,16 @@
     if (tab === 'archive' || tab === 'anonymous' || tab === 'revision-deadline') {
       $('#' + tab + '-tab').tab('show');
     }
+    $('[data-toggle="tab"]').on('shown.bs.tab', function(event) {
+      const tabId = event.target.id.replace('-tab', '');
+      const url = new URL(window.location);
+      if (tabId === 'info') {
+        url.searchParams.delete('tab');
+      } else {
+        url.searchParams.set('tab', tabId);
+      }
+      window.history.replaceState({}, '', url);
+    });
   });
 </script>
 {% endblock %}

@@ -39,6 +39,7 @@ from project.models import (
     PublishedProject,
     Reference,
     ReviewerAccessRequest,
+    SubmissionMessage,
     StorageRequest,
     Topic,
     exists_project_slug,
@@ -56,6 +57,45 @@ INVITATION_CHOICES = (
     (1, 'Accept'),
     (0, 'Decline')
 )
+
+
+class SubmissionMessageForm(forms.ModelForm):
+    """Compose a message in an author-editor submission conversation."""
+    class Meta:
+        model = SubmissionMessage
+        fields = ('content',)
+        widgets = {
+            'content': forms.Textarea(attrs={
+                'class': 'form-control', 'rows': 4,
+                'placeholder': 'Write a message to the editorial team...',
+            }),
+        }
+        labels = {'content': 'Message'}
+
+    def __init__(self, *args, recipient_label='editorial team', **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['content'].widget.attrs['placeholder'] = (
+            f'Write a message to the {recipient_label}...')
+
+
+class LogAuthorEmailForm(forms.Form):
+    """Record a project author's relevant email in the correspondence log."""
+    author = forms.ModelChoiceField(queryset=None, label='Email author')
+    sent_at = forms.DateTimeField(
+        label='Email date and time',
+        widget=forms.DateTimeInput(
+            attrs={'class': 'form-control', 'type': 'datetime-local'},
+            format='%Y-%m-%dT%H:%M'),
+    )
+    content = forms.CharField(
+        label='Relevant email content',
+        widget=forms.Textarea(attrs={'class': 'form-control', 'rows': 5}),
+    )
+
+    def __init__(self, project, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['author'].queryset = project.authors.select_related('user').order_by('display_order')
+        self.fields['sent_at'].initial = timezone.localtime().strftime('%Y-%m-%dT%H:%M')
 
 
 class CorrespondingAuthorForm(forms.Form):

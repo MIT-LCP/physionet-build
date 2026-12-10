@@ -1,6 +1,8 @@
 {# Lets authors ask the editors for a private link for journal reviewers #}
-<div class="card mt-4" id="reviewer-access">
+{% if not reviewer_access_tab %}<div class="card mt-4" id="reviewer-access">{% endif %}
+  {% if not reviewer_access_tab %}
   <div class="card-header">Reviewer Access</div>
+  {% endif %}
   <div class="card-body">
     <p>
       If a manuscript that describes this project is under review at a journal, the editors can
@@ -121,4 +123,4 @@
       </div>
     {% endif %}
   </div>
-</div>
+{% if not reviewer_access_tab %}</div>{% endif %}

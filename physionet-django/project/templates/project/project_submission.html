@@ -14,7 +14,58 @@
     width: auto;
     padding: 0;
   }
+  /* The site header also uses .nav, so scope the console tab treatment
+     to this card instead of inheriting the header's absolute positioning. */
+  .modern-ui .card-header .submission-tabs {
+    flex-wrap: wrap;
+    border-bottom: none;
+    margin: 0;
+    height: auto;
+    position: static;
+    box-shadow: none;
+    width: auto;
+    background: transparent;
+  }
+  .modern-ui .submission-tabs .nav-item { margin-bottom: 0; }
+  .modern-ui .submission-tabs .nav-link {
+    font-size: 0.85rem;
+    padding: 0.5rem 0.75rem;
+    white-space: nowrap;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--gray-color, #5A6268);
+    border-radius: 0;
+    position: static;
+    background: transparent;
+  }
+  .modern-ui .submission-tabs .nav-link:hover {
+    color: var(--secondary-color, #212529);
+    border-bottom-color: var(--gray-200, #E9ECEF);
+    background-color: rgba(0, 0, 0, 0.03);
+  }
+  .modern-ui .submission-tabs .nav-link.active {
+    color: var(--primary-color, #DA1259);
+    border-bottom-color: var(--primary-color, #DA1259);
+    background: transparent;
+  }
 </style>
+{% endblock %}
+
+{% block local_js_bottom %}
+<script>
+  $(document).on('shown.bs.tab', '[data-toggle="tab"]', function (event) {
+    const tab = event.target.id.replace('-tab', '');
+    if (['timeline', 'conversation', 'reviewer-access'].includes(tab)) {
+      const url = new URL(window.location);
+      if (tab === 'timeline') {
+        url.searchParams.delete('tab');
+      } else {
+        url.searchParams.set('tab', tab);
+      }
+      window.history.replaceState({}, '', url);
+    }
+  });
+</script>
 {% endblock %}
 
 {% load project_templatetags %}
@@ -105,14 +156,38 @@
     </div>
   {% endif %}
 {% else %}
-  {# The active submission status timeline #}
   <div class="card">
-    <div class="card-header">Submission Timeline (New to Old)</div>
-    {% include "project/active_submission_timeline.html" %}
+    <div class="card-header">
+      <ul class="nav nav-tabs submission-tabs" role="tablist">
+        <li class="nav-item">
+          <a class="nav-link {% if active_submission_tab != 'conversation' and active_submission_tab != 'reviewer-access' %}active{% endif %}" id="timeline-tab" data-toggle="tab" href="#timeline" role="tab">Submission timeline</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link {% if active_submission_tab == 'conversation' %}active{% endif %}" id="conversation-tab" href="?tab=conversation" role="tab">Editorial conversation{% if unread_submission_message_count %} <span class="badge badge-warning">{{ unread_submission_message_count }}</span>{% endif %}</a>
+        </li>
+        {% if project.can_request_reviewer_access or anonymous_access %}
+          <li class="nav-item">
+            <a class="nav-link {% if active_submission_tab == 'reviewer-access' %}active{% endif %}" id="reviewer-access-tab" data-toggle="tab" href="#reviewer-access" role="tab">Reviewer access</a>
+          </li>
+        {% endif %}
+      </ul>
+    </div>
+    <div class="card-body">
+      <div class="tab-content">
+        <div class="tab-pane fade {% if active_submission_tab != 'conversation' and active_submission_tab != 'reviewer-access' %}show active{% endif %}" id="timeline" role="tabpanel">
+          {% include "project/active_submission_timeline.html" %}
+        </div>
+        <div class="tab-pane fade {% if active_submission_tab == 'conversation' %}show active{% endif %}" id="conversation" role="tabpanel">
+          {% include "project/submission_conversation.html" %}
+        </div>
+        {% if project.can_request_reviewer_access or anonymous_access %}
+          <div class="tab-pane fade {% if active_submission_tab == 'reviewer-access' %}show active{% endif %}" id="reviewer-access" role="tabpanel">
+            {% include "project/reviewer_access_card.html" with reviewer_access_tab=True %}
+          </div>
+        {% endif %}
+      </div>
+    </div>
   </div>
-  {% if project.can_request_reviewer_access or anonymous_access %}
-    {% include "project/reviewer_access_card.html" %}
-  {% endif %}
 {% endif %}
 
 {% endblock %}
