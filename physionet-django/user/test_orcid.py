@@ -1031,8 +1031,8 @@ class OrcidUserHelperTests(TestCase):
         )
 
     def fresh_user(self):
-        # Read the user again so the answers come from the database, not the
-        # Orcid row (or its absence) cached on an earlier instance.
+        # Read the user again so the answers come from the database, not
+        # linked accounts cached on an earlier instance.
         return User.objects.get(pk=self.user.pk)
 
     def test_helpers_without_link(self):
@@ -1048,13 +1048,54 @@ class OrcidUserHelperTests(TestCase):
         self.assertTrue(user.has_orcid())
         self.assertEqual(user.get_orcid_id(), ORCID_TOKEN['orcid'])
 
-    def test_helpers_with_empty_id(self):
-        # Records current behavior: has_orcid() only checks that a row exists, so a
-        # row with an empty iD (which auth_orcid could leave before it validated
-        # the iD first, and which may still exist in old data) counts as linked. A
-        # later change may treat it as not linked; update the test then.
+    def test_helpers_ignore_an_empty_id(self):
+        # An old row with an empty iD (which auth_orcid could leave before it
+        # validated the iD first) can't be copied to the new table, so it
+        # doesn't count as linked.
         Orcid.objects.create(user=self.user, orcid_id='')
         user = self.fresh_user()
 
-        self.assertTrue(user.has_orcid())
-        self.assertEqual(user.get_orcid_id(), '')
+        self.assertFalse(user.has_orcid())
+        self.assertIsNone(user.get_orcid_id())
+
+    def test_helpers_read_the_linked_account(self):
+        with self.subTest('old row only'):
+            old_only = User.objects.create_user(
+                username='orcidoldonly', email='orcidoldonly@example.com', password='testpass123',
+            )
+            Orcid.objects.create(user=old_only, orcid_id=ORCID_TOKEN['orcid'])
+            user = User.objects.get(pk=old_only.pk)
+
+            self.assertFalse(user.has_orcid())
+            self.assertIsNone(user.get_orcid_id())
+
+        with self.subTest('new row only'):
+            new_only = User.objects.create_user(
+                username='orcidnewonly', email='orcidnewonly@example.com', password='testpass123',
+            )
+            LinkedAccount.objects.create(
+                user=new_only, provider=LinkedAccount.Provider.ORCID, external_id=OTHER_ORCID_ID,
+                linked_at=timezone.now(),
+            )
+            user = User.objects.get(pk=new_only.pk)
+
+            self.assertTrue(user.has_orcid())
+            self.assertEqual(user.get_orcid_id(), OTHER_ORCID_ID)
+
+    def test_helpers_ignore_other_providers(self):
+        LinkedAccount.objects.create(
+            user=self.user, provider=LinkedAccount.Provider.KHDP, external_id='khdp-helper-uuid',
+            linked_at=timezone.now(),
+        )
+        user = self.fresh_user()
+
+        self.assertFalse(user.has_orcid())
+        self.assertIsNone(user.get_orcid_id())
+
+    def test_helpers_use_prefetched_rows(self):
+        make_linked_orcid(self.user, orcid_id=ORCID_TOKEN['orcid'])
+        user = User.objects.prefetch_related('linked_accounts').get(pk=self.user.pk)
+
+        with self.assertNumQueries(0):
+            self.assertTrue(user.has_orcid())
+            self.assertEqual(user.get_orcid_id(), ORCID_TOKEN['orcid'])
