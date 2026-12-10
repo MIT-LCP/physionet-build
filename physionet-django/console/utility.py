@@ -253,7 +253,7 @@ def generate_doi_payload(project, core_project=False, event="draft"):
 
     authors = []
     if event == "publish":
-        author_list = project.author_list().order_by('display_order')
+        author_list = project.author_list().order_by('display_order').prefetch_related('user__linked_accounts')
         for author in author_list:
             author_metadata = {"givenName": author.first_names,
                                "familyName": author.last_name,

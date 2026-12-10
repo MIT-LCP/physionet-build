@@ -152,8 +152,8 @@ class Metadata(models.Model):
         their attributes.
         """
         authors = self.authors.all().order_by('display_order').select_related(
-            'user__orcid'
-        ).prefetch_related('affiliations')
+            'user'
+        ).prefetch_related('affiliations', 'user__linked_accounts')
         author_emails = ';'.join(a.user.email for a in authors)
 
         if separate_submitting:

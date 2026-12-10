@@ -2363,8 +2363,8 @@ def published_project(request, project_slug, version, subdir=''):
     authors = (
         project.authors.all()
         .order_by('display_order')
-        .select_related('user__orcid')
-        .prefetch_related('affiliations')
+        .select_related('user')
+        .prefetch_related('affiliations', 'user__linked_accounts')
     )
     for a in authors:
         a.set_display_info()
@@ -2909,8 +2909,8 @@ def data_access_requests_inbox(request):
     else:
         ordering = ('-request_datetime',)
     requests = requests.filter(filters_by_key[status]).select_related(
-        'project', 'requester', 'requester__profile', 'requester__orcid', 'responder'
-    ).prefetch_related('project__required_trainings').order_by(*ordering)
+        'project', 'requester', 'requester__profile', 'responder'
+    ).prefetch_related('project__required_trainings', 'requester__linked_accounts').order_by(*ordering)
 
     page = paginate(request, requests, INBOX_PAGE_SIZE)
 
