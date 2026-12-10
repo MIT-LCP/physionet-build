@@ -15,12 +15,11 @@ from project.models import AccessLog, ActiveProject, Author, DataAccessRequest, 
 from user.models import COUNTRIES, CredentialApplication, User
 
 
-def dataset_logs(start_date=None, end_date=None):
-    """Access logs of published datasets, limited to sessions started within the dates when given."""
-    # ProjectType 0 is Database; software and other resource types are not dataset views.
+def project_logs(projects, start_date=None, end_date=None):
+    """Access logs of the given published projects, limited to sessions started within the dates when given."""
     logs = AccessLog.objects.filter(
         content_type=ContentType.objects.get_for_model(PublishedProject),
-        object_id__in=PublishedProject.objects.filter(resource_type_id=0).values('pk'),
+        object_id__in=projects.values('pk'),
     )
     if start_date and end_date:
         logs = logs.filter(
@@ -28,6 +27,12 @@ def dataset_logs(start_date=None, end_date=None):
             creation_datetime__lt=timezone.make_aware(datetime.combine(end_date + timedelta(days=1), time.min)),
         )
     return logs
+
+
+def dataset_logs(start_date=None, end_date=None):
+    """Access logs of published datasets, limited to sessions started within the dates when given."""
+    # ProjectType 0 is Database; software and other resource types are not dataset views.
+    return project_logs(PublishedProject.objects.filter(resource_type_id=0), start_date, end_date)
 
 
 def usage_record_dates():
@@ -334,12 +339,12 @@ def usage_sections(sections, group='usage'):
         if key == 'top_datasets':
             section['display_title'] = 'Top 10 datasets by unique registered viewers'
         section['display_cards'] = key == 'overview'
-        section['label_header'] = labels.get(key, 'Metric')
-        section['count_header'] = ('Count' if key == 'overview' else 'Submitted versions' if key == 'resource_type'
-                                   else population)
-        section['show_percentage'] = key not in ('overview', 'versions')
-        section['percentage_header'] = ('Submitted versions (%)' if key == 'resource_type'
-                                        else f'All {population.lower()} (%)')
+        section.setdefault('label_header', labels.get(key, 'Metric'))
+        section.setdefault('count_header', 'Count' if key == 'overview' else 'Submitted versions'
+                           if key == 'resource_type' else population)
+        section.setdefault('show_percentage', key not in ('overview', 'versions'))
+        section.setdefault('percentage_header', 'Submitted versions (%)' if key == 'resource_type'
+                           else f'All {population.lower()} (%)')
         section['unavailable_label'] = 'Viewers' if group == 'usage' else population
         section['has_coverage'] = 'coverage_total' in section
         section['column_count'] = 4 if section['has_coverage'] else 3 if section['show_percentage'] else 2
