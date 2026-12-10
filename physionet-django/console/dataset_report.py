@@ -219,3 +219,60 @@ def dataset_report_csv(sections, start_date, end_date, filename, shared=False):
                 count, percentage = f'<{SMALL_COUNT}', None
             writer.writerow([start_date, end_date, section['title'], row['label'], count, percentage])
     return response
+
+
+class ReportPeriodForm(forms.Form):
+    """Optional report dates; by default the report runs from the first release of the projects to today."""
+    start_date = forms.DateField(required=False,
+                                 widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}))
+    end_date = forms.DateField(required=False,
+                               widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}))
+
+    def __init__(self, *args, projects, **kwargs):
+        super().__init__(*args, **kwargs)
+        _limit_to_today(self)
+        self.projects = projects
+
+    def clean(self):
+        data = super().clean()
+        today = timezone.localdate()
+        data['start_date'] = data.get('start_date') or timezone.localdate(self.projects[0].publish_datetime)
+        data['end_date'] = data.get('end_date') or today
+        if data['start_date'] > data['end_date']:
+            raise forms.ValidationError('Start date must be on or before end date.')
+        if data['end_date'] > today:
+            self.add_error('end_date', 'End date cannot be in the future.')
+        return data
+
+
+# Breakdowns of people that could identify someone when a group is small.
+CONTRIBUTOR_BREAKDOWNS = ('country', 'sector', 'category', 'account_age')
+
+
+def _bar_chart(name, rows):
+    return {'type': 'horizontal-bar', 'integer': True, 'legend': False,
+            'row_height': 40, 'label_wrap': 44, 'label_font_size': 12, 'label_line_height': 14,
+            'labels': [label for label, _ in rows],
+            'series': [{'name': name, 'values': [count for _, count in rows], 'color': '#2563eb'}]}
+
+
+def contributor_report(report):
+    """
+    The report as shown to a project's authors: totals and trends as they are, and the breakdowns of people
+    with counts from 1 to SMALL_COUNT - 1 hidden, and left out of their charts.
+    """
+    by_key = {section['key']: section for section in report['sections']}
+    breakdowns = []
+    for key in CONTRIBUTOR_BREAKDOWNS:
+        section = by_key[key]
+        rows = [(row['label'], row['count']) for row in section['rows'] if row['count']]
+        breakdowns.append({
+            'id': f'project-usage-{key}', 'title': section['title'], 'description': section['description'],
+            'rows': [(label, count if count >= SMALL_COUNT else f'<{SMALL_COUNT}') for label, count in rows],
+            'chart': _bar_chart('Users granted access',
+                                [(label, count) for label, count in rows if count >= SMALL_COUNT]),
+        })
+    versions = [(visit['label'], visit['count'], download['count'])
+                for visit, download in zip(by_key['version_visits']['rows'], by_key['version_downloads']['rows'])]
+    return {'totals': by_key['overview']['rows'], 'trend': report['trend'], 'breakdowns': breakdowns,
+            'versions': versions}

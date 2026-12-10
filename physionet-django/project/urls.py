@@ -20,6 +20,7 @@ urlpatterns = [
         name='archived_submission_history',
     ),
     path('published/<project_slug>/', views.published_versions, name='published_versions'),
+    path('published/<project_slug>/usage/', views.published_project_usage, name='published_project_usage'),
     path(
         'published/<project_slug>/<version>/submission-history/',
         views.published_submission_history,
@@ -126,6 +127,9 @@ TEST_CASES = {
     'published_submission_history': {
         'project_slug': 'demoeicu',
         'version': '2.0.0',
+    },
+    'published_project_usage': {
+        'project_slug': 'demoeicu',
     },
     'project_challenge_config': {
         '_skip_': True,

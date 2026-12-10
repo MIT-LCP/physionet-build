@@ -12,7 +12,7 @@ from project.models import DataAccessRequest, DUASignature, PublishedProject
 from user.models import User
 
 
-class TestDatasetReport(MetricsTestCase):
+class DatasetReportTestCase(MetricsTestCase):
     def setUp(self):
         super().setUp()
         # The demo data may already grant access to these versions; count only what each test creates.
@@ -27,6 +27,8 @@ class TestDatasetReport(MetricsTestCase):
         signature = DUASignature.objects.create(project=project, user=user)
         DUASignature.objects.filter(pk=signature.pk).update(sign_datetime=when or self.when)
 
+
+class TestDatasetReport(DatasetReportTestCase):
     def report(self):
         return dataset_report([self.dataset, self.version], date(2020, 1, 1), date(2020, 12, 31))
 
@@ -124,3 +126,50 @@ class TestDatasetReport(MetricsTestCase):
     def test_page_requires_stats_permission(self):
         self.client.force_login(self.viewer)
         self.assertEqual(self.client.get(reverse('dataset_report_stats'), self.params).status_code, 403)
+
+
+class TestPublishedProjectUsage(DatasetReportTestCase):
+    """The usage page that the authors of a published project see."""
+
+    def test_authors_see_the_versions_they_authored_with_small_counts_hidden(self):
+        self.sign(self.viewer, self.dataset)
+        self.sign(self.other, self.version)
+        url = reverse('published_project_usage', args=[self.dataset.slug])
+        self.client.force_login(self.viewer)
+        page = self.client.get(url, {'start_date': '2020-01-01', 'end_date': '2020-12-31'})
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.context['versions'], [self.dataset.version, self.version.version])
+        report = page.context['report']
+        self.assertEqual({row['label']: row['count'] for row in report['totals']}['Unique users granted access'], 2)
+        country = report['breakdowns'][0]
+        self.assertTrue(all(count == '<5' for _, count in country['rows']))
+        self.assertEqual(country['chart']['labels'], [])
+        self.assertNotContains(page, self.other.email)
+        # A co-author of one version sees only that version.
+        self.client.force_login(self.coauthor)
+        self.assertEqual(self.client.get(url).context['versions'], [self.dataset.version])
+
+    def test_breakdowns_show_groups_of_five_or_more(self):
+        for index in range(5):
+            user = User.objects.create_user(f'usage-signer-{index}@example.com', 'password', f'usage-signer-{index}',
+                                            is_active=True)
+            self.sign(user, self.dataset)
+        self.client.force_login(self.viewer)
+        page = self.client.get(reverse('published_project_usage', args=[self.dataset.slug]),
+                               {'start_date': '2020-01-01', 'end_date': '2020-12-31'})
+        ages = next(item for item in page.context['report']['breakdowns'] if item['id'] == 'project-usage-account_age')
+        self.assertIn(5, [count for _, count in ages['rows']])
+        self.assertEqual(sum(ages['chart']['series'][0]['values']), 5)
+
+    def test_other_users_cannot_see_the_page_but_stats_staff_can(self):
+        url = reverse('published_project_usage', args=[self.dataset.slug])
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_invalid_dates_are_rejected(self):
+        self.client.force_login(self.viewer)
+        page = self.client.get(reverse('published_project_usage', args=[self.dataset.slug]),
+                               {'start_date': '2020-12-31', 'end_date': '2020-01-01'})
+        self.assertEqual(page.status_code, 400)

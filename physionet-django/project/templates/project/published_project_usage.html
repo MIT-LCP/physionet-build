@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+
+{% load static %}
+
+{% block title %}Usage - {{ project.title }}{% endblock %}
+
+{% block local_css %}
+<link rel="stylesheet" type="text/css" href="{% static 'console/css/console.css' %}?v=17"/>
+{% endblock %}
+
+{% block content %}
+<div class="container metrics-headings" data-metrics-start="{{ start_date|date:'Y-m-d' }}" data-metrics-end="{{ end_date|date:'Y-m-d' }}">
+  <h1 class="h4 mt-4">Who was granted access to {{ project.title }}, and how did they use it?</h1>
+  <p class="text-muted">
+    Versions you authored: {{ versions|join:", " }}. Access is granted by signing the data use agreement, or by an
+    approved request for contributor-reviewed projects. Numbers are totals for the selected dates.
+  </p>
+
+  <form method="get" class="mb-3">
+    {{ form.non_field_errors }}
+    <div class="form-row align-items-end">
+      <div class="form-group col-md-3">
+        <label for="{{ form.start_date.id_for_label }}">Start date</label>
+        {{ form.start_date }}{{ form.start_date.errors }}
+      </div>
+      <div class="form-group col-md-3">
+        <label for="{{ form.end_date.id_for_label }}">End date</label>
+        {{ form.end_date }}{{ form.end_date.errors }}
+      </div>
+      <div class="form-group col-md-3">
+        <button type="submit" class="btn btn-primary">Apply</button>
+      </div>
+    </div>
+    <p class="small text-muted mb-0">Leave the dates empty to cover the project from its first release to today.</p>
+  </form>
+
+  {% if report %}
+  <div class="card mb-3">
+    <div class="card-header"><h2 class="h5 mb-0">Overview</h2></div>
+    <div class="card-body">
+      <div class="row" role="list" aria-label="Usage overview">
+        {% for row in report.totals %}
+        <div class="col-12 col-sm-6 col-xl-4 mb-3" role="listitem">
+          <div class="metrics-overview-tile border rounded p-3 h-100">
+            <div class="metrics-overview-value">{{ row.count|floatformat:"0g" }}</div>
+            <div class="mt-2">{{ row.label }}</div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      <p class="small text-muted mb-0">Site visits are registered users who opened the project page with access to its
+        files; downloads with tools such as wget are not recorded. AWS downloads come from the S3 access logs.</p>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-header"><h2 class="h5 mb-0">{{ report.trend.title }}</h2></div>
+    <div class="card-body">
+      <div data-metrics-chart="{{ report.trend.id }}" data-title="{{ report.trend.title }}" data-label="{{ report.trend.title }}. Exact values are in the following table."></div>
+      {{ report.trend.chart|json_script:report.trend.id }}
+      <details>
+        <summary>Show monthly table</summary>
+        <div class="table-responsive"><table class="table table-bordered table-sm">
+          <thead><tr>{% for header in report.trend.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
+          <tbody>{% for row in report.trend.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+        </table></div>
+      </details>
+    </div>
+  </div>
+
+  {% for breakdown in report.breakdowns %}
+  <div class="card mb-3">
+    <div class="card-header"><h2 class="h5 mb-0">{{ breakdown.title }}</h2></div>
+    <div class="card-body">
+      <p class="small text-muted">{{ breakdown.description }} Groups with fewer than 5 people are shown as "&lt;5" and left out of the chart, so no one can be identified.</p>
+      {% if breakdown.chart.labels %}
+      <div data-metrics-chart="{{ breakdown.id }}" data-title="{{ breakdown.title }}" data-label="{{ breakdown.title }}. Values are in the following table."></div>
+      {{ breakdown.chart|json_script:breakdown.id }}
+      {% endif %}
+      <details>
+        <summary>Show table</summary>
+        <div class="table-responsive"><table class="table table-bordered table-sm">
+          <thead><tr><th scope="col">Group</th><th scope="col">Users granted access</th></tr></thead>
+          <tbody>{% for label, count in breakdown.rows %}<tr><td>{{ label }}</td><td>{{ count }}</td></tr>{% empty %}<tr><td colspan="2">No users granted access in the selected dates.</td></tr>{% endfor %}</tbody>
+        </table></div>
+      </details>
+    </div>
+  </div>
+  {% endfor %}
+
+  <div class="card mb-3">
+    <div class="card-header"><h2 class="h5 mb-0">Use by version</h2></div>
+    <div class="card-body">
+      <div class="table-responsive"><table class="table table-bordered table-sm">
+        <thead><tr><th scope="col">Version</th><th scope="col">Registered users who opened the page</th><th scope="col">AWS downloads</th></tr></thead>
+        <tbody>{% for version, visits, downloads in report.versions %}<tr><td>{{ version }}</td><td>{{ visits }}</td><td>{{ downloads }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block local_js_bottom %}<script src="{% static 'console/js/metrics-trend.js' %}" defer></script>{% endblock %}

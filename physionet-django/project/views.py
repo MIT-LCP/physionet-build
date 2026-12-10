@@ -2115,6 +2115,37 @@ def published_versions(request, project_slug):
 
 
 @login_required
+def published_project_usage(request, project_slug):
+    """
+    Who was granted access to the versions of a published project that the user authored, and how they used it.
+    """
+    # Imported here so the project app doesn't load the console metrics at startup.
+    from console.dataset_report import ReportPeriodForm, contributor_report, dataset_report
+
+    user = request.user
+    projects = list(PublishedProject.objects.filter(slug=project_slug, authors__user=user)
+                    .distinct().order_by('publish_datetime'))
+    if not projects and user.has_perm('project.can_view_stats'):
+        projects = list(PublishedProject.objects.filter(slug=project_slug).order_by('publish_datetime'))
+    if not projects:
+        raise Http404()
+
+    form = ReportPeriodForm(request.GET or None, projects=projects)
+    context = {'project': projects[-1], 'form': form}
+    if form.is_bound and not form.is_valid():
+        return render(request, 'project/published_project_usage.html', context, status=400)
+    if form.is_bound:
+        start, end = form.cleaned_data['start_date'], form.cleaned_data['end_date']
+    else:
+        start, end = timezone.localdate(projects[0].publish_datetime), timezone.localdate()
+    report = contributor_report(dataset_report(projects, start, end))
+    return render(request, 'project/published_project_usage.html', {
+        **context, 'report': report, 'start_date': start, 'end_date': end,
+        'versions': [project.version for project in projects],
+    })
+
+
+@login_required
 def published_submission_history(request, project_slug, version):
     """
     Submission history for a published project
