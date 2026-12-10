@@ -11,16 +11,17 @@ from django.db.models import BooleanField, Case, Count, Max, Min, OuterRef, Q, S
 from django.http import HttpResponse
 from django.utils import timezone
 
-from project.models import AccessLog, ActiveProject, Author, DataAccessRequest, PublishedAuthor, PublishedProject
+from project.enums import AccessPolicy
+from project.models import (AccessLog, ActiveProject, Author, CitingWork, CitingWorksRefresh, DataAccessRequest,
+                            PublishedAuthor, PublishedProject)
 from user.models import COUNTRIES, CredentialApplication, User
 
 
-def dataset_logs(start_date=None, end_date=None):
-    """Access logs of published datasets, limited to sessions started within the dates when given."""
-    # ProjectType 0 is Database; software and other resource types are not dataset views.
+def project_logs(projects, start_date=None, end_date=None):
+    """Access logs of the given published projects, limited to sessions started within the dates when given."""
     logs = AccessLog.objects.filter(
         content_type=ContentType.objects.get_for_model(PublishedProject),
-        object_id__in=PublishedProject.objects.filter(resource_type_id=0).values('pk'),
+        object_id__in=projects.values('pk'),
     )
     if start_date and end_date:
         logs = logs.filter(
@@ -28,6 +29,12 @@ def dataset_logs(start_date=None, end_date=None):
             creation_datetime__lt=timezone.make_aware(datetime.combine(end_date + timedelta(days=1), time.min)),
         )
     return logs
+
+
+def dataset_logs(start_date=None, end_date=None):
+    """Access logs of published datasets, limited to sessions started within the dates when given."""
+    # ProjectType 0 is Database; software and other resource types are not dataset views.
+    return project_logs(PublishedProject.objects.filter(resource_type_id=0), start_date, end_date)
 
 
 def usage_record_dates():
@@ -86,8 +93,6 @@ def _viewer_demographic(users, field, labels, title, population='viewers'):
     definitions = {
         'credential_country': 'Countries are institutional countries, not nationalities or inferred locations.',
         'credential_category': 'Researcher categories are self-reported during credentialing.',
-        'credential_course': 'Course use is self-reported during credentialing and does not establish how '
-                             'any particular dataset was used.',
     }
     return {
         'key': field.removeprefix('credential_'), 'title': title, 'population': population,
@@ -148,6 +153,90 @@ def _account_age(users, start_date, end_date):
             for label, count in counts] if total else []
 
 
+RESOURCE_TYPE_LABELS = {'Database': 'Datasets', 'Challenge': 'Challenges', 'Model': 'Models'}
+
+
+def _viewers_by_resource_type(start_date, end_date):
+    projects = PublishedProject.objects.all()
+    logs = project_logs(projects, start_date, end_date)
+    total = logs.order_by().values('user_id').distinct().count()
+    rows = (projects.filter(logs__pk__in=logs.values('pk')).order_by().values('resource_type__name')
+            .annotate(count=Count('logs__user', distinct=True)).order_by('-count', 'resource_type__name'))
+    return {
+        'key': 'viewed_resource_types', 'title': 'What kinds of resources do people view?',
+        'description': ('Unique registered viewers of each resource type, counting every published project rather '
+                        'than datasets only. A person may view several resource types, so the rows can add up to '
+                        'more than 100%.'),
+        'period_note': ('Each viewer is counted once per bar over the whole period. A person may view several '
+                        "kinds of resources, so the bars don't add up to the total number of viewers."),
+        'label_header': 'Resource type', 'percentage_header': 'All registered project viewers (%)',
+        'rows': [{'label': RESOURCE_TYPE_LABELS.get(row['resource_type__name'], row['resource_type__name']),
+                  'count': row['count'], 'percentage': round(100 * row['count'] / total, 2)} for row in rows],
+    }
+
+
+def _viewers_by_access_policy(datasets, logs, viewer_count):
+    labels = {value: label.capitalize() for value, label in AccessPolicy.choices()}
+    rows = (datasets.filter(logs__pk__in=logs.values('pk')).order_by().values('access_policy')
+            .annotate(count=Count('logs__user', distinct=True)).order_by('-count', 'access_policy'))
+    return {
+        'key': 'access_policy', 'title': 'Are the datasets people view open, restricted or credentialed?',
+        'description': ('Unique registered dataset viewers by the access policy of the datasets they viewed. '
+                        'A person may view datasets with different policies, so the rows can add up to more '
+                        'than 100%. Open datasets can be viewed without an account, so their viewers are '
+                        'undercounted compared with restricted and credentialed datasets.'),
+        'period_note': ('Each viewer is counted once per bar over the whole period. A person may view datasets '
+                        "with different policies, so the bars don't add up to the total number of viewers. "
+                        'Open datasets can be viewed without an account, so their viewers are undercounted.'),
+        'label_header': 'Access policy',
+        'rows': [{'label': labels[row['access_policy']], 'count': row['count'],
+                  'percentage': round(100 * row['count'] / viewer_count, 2)} for row in rows],
+    }
+
+
+def citation_metrics(start_date, end_date):
+    """Works citing published datasets, by the publication date reported by OpenAlex."""
+    datasets = PublishedProject.objects.filter(resource_type_id=0)
+    core_ids = datasets.values('core_project_id')
+    works = CitingWork.objects.filter(core_project_id__in=core_ids, publication_date__gte=start_date,
+                                      publication_date__lte=end_date)
+    kinds = works.aggregate(
+        dataset=Count('pk', filter=Q(cites_dataset=True, cites_publication=False)),
+        publication=Count('pk', filter=Q(cites_dataset=False, cites_publication=True)),
+        both=Count('pk', filter=Q(cites_dataset=True, cites_publication=True)),
+    )
+    total = sum(kinds.values())
+    top = list(works.order_by().values('core_project_id').annotate(count=Count('pk'))
+               .order_by('-count', 'core_project_id')[:10])
+    slugs = dict(datasets.filter(core_project_id__in=[row['core_project_id'] for row in top], is_latest_version=True)
+                 .values_list('core_project_id', 'slug'))
+    fetched = CitingWorksRefresh.objects.filter(core_project_id__in=core_ids, fetch_datetime__isnull=False).count()
+    dataset_count = datasets.order_by().values('core_project_id').distinct().count()
+    coverage = (f'Citations have been retrieved from OpenAlex for {fetched} / {dataset_count} datasets; '
+                'the others are not counted. ')
+    description = ('Works citing a dataset, as reported by OpenAlex, counted by their publication date. '
+                   'Citations are retrieved for a dataset when its page is viewed, and refreshed weekly. '
+                   'Works without a publication date are not counted. ')
+    labels = {'dataset': 'The dataset only', 'publication': 'The original publication only',
+              'both': 'Both the dataset and the publication'}
+    return [
+        {'key': 'citation_kinds', 'title': 'Do papers cite the dataset or its original publication?',
+         'description': description + 'A work citing several datasets is counted once for each dataset.',
+         'period_note': coverage + 'Works published within the selected dates.',
+         'label_header': 'Cited', 'count_header': 'Citing works', 'percentage_header': 'All citing works (%)',
+         'chart_label': 'Citing works published within the selected dates. Exact values are in the table below.',
+         'rows': [{'label': labels[kind], 'count': kinds[kind], 'percentage': round(100 * kinds[kind] / total, 2)}
+                  for kind in labels] if total else []},
+        {'key': 'cited_datasets', 'title': 'Which datasets are cited most?',
+         'description': description + 'Top 10 datasets, combining all versions.',
+         'period_note': coverage + 'Works published within the selected dates. A work may cite several datasets.',
+         'label_header': 'Dataset', 'count_header': 'Citing works', 'show_percentage': False,
+         'chart_label': 'Citing works published within the selected dates. Exact values are in the table below.',
+         'rows': [{'label': slugs.get(row['core_project_id'], str(row['core_project_id'])), 'count': row['count'],
+                   'percentage': None} for row in top]},
+    ]
+
+
 def usage_metrics(start_date, end_date):
     datasets = PublishedProject.objects.filter(resource_type_id=0)
     logs = dataset_logs(start_date, end_date)
@@ -184,6 +273,8 @@ def usage_metrics(start_date, end_date):
                    'percentage': round(100 * count / viewer_count, 2)
                    if label == 'Viewers with an approved credential application' and viewer_count else None}
                   for label, count in overview]},
+        _viewers_by_resource_type(start_date, end_date),
+        _viewers_by_access_policy(datasets, logs, viewer_count),
         {'key': 'top_datasets', 'title': 'Most accessed datasets',
          'description': ('Top 10 by unique registered viewers, combining all versions. '
                          'A person may view multiple datasets.'),
@@ -191,9 +282,6 @@ def usage_metrics(start_date, end_date):
                    'percentage': round(row['count'] * 100 / viewer_count, 2)} for row in top_datasets]},
         _viewer_demographic(viewers, 'credential_country', countries, 'Dataset viewers by country'),
         _viewer_demographic(viewers, 'credential_category', categories, 'Dataset viewers by researcher category'),
-        {**_viewer_demographic(
-            viewers, 'credential_course', dict(CredentialApplication.COURSE_CATEGORIES), 'Declared course use'),
-         'csv_only': True},
         {'key': 'versions', 'title': 'Registered viewers by dataset version',
          'description': 'Unique registered file-access viewers per version. A person may appear in multiple versions.',
          'rows': [{'label': f"{row['slug']} / {row['version']}", 'count': row['count'], 'percentage': None}
@@ -201,6 +289,7 @@ def usage_metrics(start_date, end_date):
         {'key': 'account_age', 'title': 'Dataset viewers by account age',
          'description': 'New means the account was created during the selected dates, not first use of a dataset.',
          'rows': _account_age(viewers, start_date, end_date)},
+        *citation_metrics(start_date, end_date),
     ]
 
 
@@ -334,12 +423,12 @@ def usage_sections(sections, group='usage'):
         if key == 'top_datasets':
             section['display_title'] = 'Top 10 datasets by unique registered viewers'
         section['display_cards'] = key == 'overview'
-        section['label_header'] = labels.get(key, 'Metric')
-        section['count_header'] = ('Count' if key == 'overview' else 'Submitted versions' if key == 'resource_type'
-                                   else population)
-        section['show_percentage'] = key not in ('overview', 'versions')
-        section['percentage_header'] = ('Submitted versions (%)' if key == 'resource_type'
-                                        else f'All {population.lower()} (%)')
+        section.setdefault('label_header', labels.get(key, 'Metric'))
+        section.setdefault('count_header', 'Count' if key == 'overview' else 'Submitted versions'
+                           if key == 'resource_type' else population)
+        section.setdefault('show_percentage', key not in ('overview', 'versions'))
+        section.setdefault('percentage_header', 'Submitted versions (%)' if key == 'resource_type'
+                           else f'All {population.lower()} (%)')
         section['unavailable_label'] = 'Viewers' if group == 'usage' else population
         section['has_coverage'] = 'coverage_total' in section
         section['column_count'] = 4 if section['has_coverage'] else 3 if section['show_percentage'] else 2

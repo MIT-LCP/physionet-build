@@ -2,6 +2,30 @@
 <div class="card mb-3"{% if section.anchor %} id="{{ section.anchor }}"{% endif %}>
   <div class="card-header">{{ section.display_title|default:section.title }}{% include 'console/metrics_help.html' with title=section.title description=section.description %}</div>
   <div class="card-body">
+    {% if section.period_chart %}
+    <div class="mb-4">
+      <div class="font-weight-bold mb-2">Total for the selected period</div>
+      {% if section.period_note %}
+      <p class="small text-muted">{{ section.period_note }}</p>
+      {% elif section.country_trend %}
+      <p class="small text-muted">Each viewer is counted once over the whole period. Country information available for
+        {{ section.coverage_count }} / {{ section.approved_group_total }} viewers with an approved application
+        ({% if section.approved_group_coverage is None %}percentage unavailable{% else %}{{ section.approved_group_coverage|floatformat:2 }}%{% endif %});
+        viewers without it are not shown.</p>
+      {% elif section.has_coverage %}
+      <p class="small text-muted">Each viewer is counted once over the whole period. Information available for
+        {{ section.coverage_count }} / {{ section.coverage_total }} {{ section.coverage_population }}
+        ({% if section.coverage_percentage is None %}percentage unavailable{% else %}{{ section.coverage_percentage|floatformat:2 }}%{% endif %});
+        viewers without it are not shown.</p>
+      {% else %}
+      <p class="small text-muted">Each viewer is counted once per bar over the whole period. A person may view
+        several datasets, so the bars don't add up to the total number of viewers.</p>
+      {% endif %}
+      <div data-metrics-chart="{{ section.period_chart_id }}" data-title="{{ section.display_title|default:section.title }}: total for the selected period" data-label="{{ section.chart_label|default:'Unique registered viewers over the selected period. Exact values are in the table below.' }}"></div>
+      {{ section.period_chart|json_script:section.period_chart_id }}
+      {% include 'console/metrics_chart_downloads.html' with chart_id=section.period_chart_id csv_query=section.period_chart_query csv_title="Includes all rows, including those not shown in the chart" %}
+    </div>
+    {% endif %}
     {% if section.access_trend %}{% include 'console/access_demographic_trend.html' with trend=section.access_trend csv_query=section.access_trend_query %}{% endif %}
     {% if section.country_trend %}{% include 'console/usage_country_trend.html' with country_trend=section.country_trend %}{% endif %}
     {% if section.dataset_trend %}{% include 'console/usage_dataset_trend.html' %}{% endif %}

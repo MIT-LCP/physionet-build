@@ -16,9 +16,9 @@ from user.models import COUNTRIES, CredentialApplication, User
 def usage_trends(start_date, end_date):
     logs = dataset_logs(start_date, end_date)
     counts = {
-        row['month'].strftime('%Y-%m'): (row['viewers'], row['sessions'])
+        row['month'].strftime('%Y-%m'): row['viewers']
         for row in logs.order_by().annotate(month=TruncMonth('creation_datetime'))
-        .values('month').annotate(viewers=Count('user_id', distinct=True), sessions=Count('pk'))
+        .values('month').annotate(viewers=Count('user_id', distinct=True))
     }
     rows = []
     year, month = start_date.year, start_date.month
@@ -28,22 +28,17 @@ def usage_trends(start_date, end_date):
         last = first.replace(day=monthrange(year, month)[1])
         partial = start_date > first or end_date < last or first <= today <= last
         label = f'{year:04d}-{month:02d}'
-        viewers, sessions = counts.get(label, (0, 0))
-        rows.append([label, viewers, sessions, 'Partial month' if partial else 'Full month'])
+        rows.append([label, counts.get(label, 0), 'Partial month' if partial else 'Full month'])
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
-    charts = []
-    for index, name, identifier in (
-            (1, 'Unique registered dataset viewers', 'usage-monthly-viewers'),
-            (2, 'Dataset viewing sessions started', 'usage-monthly-sessions')):
-        charts.append({
-            'id': identifier, 'title': name + ' by month',
-            'chart': {'labels': [row[0] for row in rows], 'integer': True, 'legend': False,
-                      'partial': [row[3] == 'Partial month' for row in rows],
-                      'period_unit': 'month', 'partial_through': end_date.isoformat(),
-                      'series': [{'name': name, 'color': '#2563eb' if index == 1 else '#ea580c',
-                                  'values': [row[index] for row in rows]}]},
-        })
-    return {'headers': ['Period (YYYY-MM)', 'Unique registered viewers', 'Sessions started', 'Period coverage'],
+    name = 'Unique registered dataset viewers'
+    charts = [{
+        'id': 'usage-monthly-viewers', 'title': name + ' by month',
+        'chart': {'labels': [row[0] for row in rows], 'integer': True, 'legend': False,
+                  'partial': [row[2] == 'Partial month' for row in rows],
+                  'period_unit': 'month', 'partial_through': end_date.isoformat(),
+                  'series': [{'name': name, 'color': '#2563eb', 'values': [row[1] for row in rows]}]},
+    }]
+    return {'headers': ['Period (YYYY-MM)', 'Unique registered viewers', 'Period coverage'],
             'rows': rows, 'charts': charts, 'start_date': start_date, 'end_date': end_date,
             'description': (
                 'Sessions spanning months are attributed only to their start month, not every month in between. '
@@ -97,7 +92,7 @@ def usage_country_trends(start_date, end_date, monthly, demographics=None):
     months = data['counts']['country']
     table, exported, approved_rows, unapproved_rows = [], [], [], []
     all_codes = sorted(totals, key=lambda code: (code not in countries, labels[code]))
-    for period, _, _, coverage in monthly['rows']:
+    for period, _, coverage in monthly['rows']:
         counts = months[period]
         total = sum(counts.values())
         known = sum(count for code, count in counts.items() if code in countries)
@@ -181,7 +176,7 @@ def usage_category_trend(start_date, end_date, monthly, demographics=None):
     totals = data['totals']['category']
     ordered = sorted(categories, key=lambda key: (-totals[key], key))
     rows = []
-    for period, _, _, coverage in monthly['rows']:
+    for period, _, coverage in monthly['rows']:
         counts = months[period]
         total = sum(counts.values())
         known = sum(counts[key] for key in categories)
@@ -235,7 +230,7 @@ def usage_dataset_trends(start_date, end_date, monthly, dataset_rows, version_ro
         for row in query.values(*fields).annotate(viewers=Count('logs__user_id', distinct=True)):
             label = f"{row['slug']} / {row['version']}" if version else row['slug']
             counts[(row['month'].strftime('%Y-%m'), label)] = row['viewers']
-        rows = [[month[0], *[counts.get((month[0], label), 0) for label in labels], month[3]]
+        rows = [[month[0], *[counts.get((month[0], label), 0) for label in labels], month[2]]
                 for month in monthly['rows']]
         key = 'versions' if version else 'datasets'
         reports[key] = {

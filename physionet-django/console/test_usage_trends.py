@@ -33,18 +33,17 @@ class TestUsageTrends(MetricsTestCase):
         self.create_log(PublishedProject.objects.filter(resource_type_id=1).first(), self.coauthor, jan)
         report = usage_trends(date(2020, 1, 1), date(2020, 3, 31))
         self.assertEqual(report['rows'], [
-            ['2020-01', 1, 2, 'Full month'], ['2020-02', 0, 0, 'Full month'],
-            ['2020-03', 2, 2, 'Full month'],
+            ['2020-01', 1, 'Full month'], ['2020-02', 0, 'Full month'], ['2020-03', 2, 'Full month'],
         ])
         self.assertEqual(report['charts'][0]['chart']['series'][0]['values'], [1, 0, 2])
-        self.assertEqual(report['charts'][1]['chart']['series'][0]['values'], [2, 0, 2])
+        self.assertEqual(len(report['charts']), 1)
 
     def test_sessions_started_before_range_are_excluded_from_charts_and_summary(self):
         AccessLog.objects.all().delete()
         self.create_log(self.dataset, self.viewer, timezone.make_aware(datetime(2019, 12, 31)),
                         timezone.make_aware(datetime(2020, 3, 1)))
         report = usage_trends(date(2020, 1, 1), date(2020, 3, 31))
-        self.assertTrue(all(row[1:3] == [0, 0] for row in report['rows']))
+        self.assertTrue(all(row[1] == 0 for row in report['rows']))
         summary = usage_metrics(date(2020, 1, 1), date(2020, 3, 31))
         overview = {row['label']: row['count'] for row in summary[0]['rows']}
         self.assertEqual(overview['Unique registered dataset viewers'], 0)
@@ -57,15 +56,15 @@ class TestUsageTrends(MetricsTestCase):
             self.create_log(self.dataset, self.other, datetime(2020, 1, 1, 5, 30, tzinfo=dt_timezone.utc))
             self.create_log(self.dataset, self.coauthor, datetime(2020, 2, 1, 5, tzinfo=dt_timezone.utc))
             report = usage_trends(date(2020, 1, 1), date(2020, 1, 31))
-        self.assertEqual(report['rows'], [['2020-01', 1, 1, 'Full month']])
+        self.assertEqual(report['rows'], [['2020-01', 1, 'Full month']])
 
     def test_partial_months_and_empty_selection(self):
         report = usage_trends(date(2010, 1, 10), date(2010, 3, 20))
-        self.assertEqual([row[3] for row in report['rows']], ['Partial month', 'Full month', 'Partial month'])
+        self.assertEqual([row[2] for row in report['rows']], ['Partial month', 'Full month', 'Partial month'])
         self.assertEqual(report['charts'][0]['chart']['partial'], [True, False, True])
         with patch('console.usage_trends.timezone.localdate', return_value=date(2020, 6, 15)):
             current = usage_trends(date(2020, 6, 1), date(2020, 6, 30))
-        self.assertEqual(current['rows'][0][3], 'Partial month')
+        self.assertEqual(current['rows'][0][2], 'Partial month')
 
     def test_page_chart_table_and_csv_share_values_and_permissions(self):
         url = reverse('usage_stats')
@@ -83,7 +82,10 @@ class TestUsageTrends(MetricsTestCase):
         self.assertContains(page, '<details>\n      <summary>Show monthly table</summary>')
         self.assertNotContains(page, '<details open')
         self.assertContains(page, 'data-metrics-chart="usage-monthly-viewers"')
-        self.assertContains(page, 'data-metrics-chart="usage-monthly-sessions"')
+        self.assertNotContains(page, 'data-metrics-chart="usage-monthly-sessions"')
+        # Sessions depend on LOG_TIMEDELTA rather than on use, so they aren't reported at all.
+        self.assertNotIn('Sessions started', rows[0])
+        self.assertNotContains(page, 'Sessions started')
         invalid = self.client.get(url, {'start_date': 'bad', 'export': 'monthly'})
         self.assertEqual(invalid.status_code, 400)
         self.assertNotIn('Content-Disposition', invalid)
@@ -299,11 +301,16 @@ class TestUsageTrends(MetricsTestCase):
         self.client.force_login(self.admin)
         params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
         page = self.client.get(reverse('usage_stats'), params)
-        self.assertEqual(page.context['sections'][-1]['title'], 'Dataset viewers by account age')
-        age = page.context['sections'][-1]
-        self.assertEqual(age['pie_chart']['type'], 'pie')
-        self.assertEqual([s['values'][0] for s in age['pie_chart']['series']], [r['count'] for r in age['rows']])
-        self.assertContains(page, 'data-metrics-chart="usage-account-age"')
+        # Account age is the last viewer section; only the citation sections follow it.
+        titles = [section['title'] for section in page.context['sections']]
+        self.assertEqual(titles[-3:], ['Dataset viewers by account age',
+                                       'Do papers cite the dataset or its original publication?',
+                                       'Which datasets are cited most?'])
+        # The account age table is shown without a chart.
+        self.assertNotIn('pie_chart', page.context['sections'][-3])
+        self.assertNotContains(page, 'data-metrics-chart="usage-account-age"')
+        self.assertNotContains(page, 'Show account age table')
+        self.assertContains(page, 'Account creation period')
         self.assertContains(page, 'data-metrics-chart="usage-datasets-monthly"')
         self.assertContains(page, 'data-metrics-chart="usage-versions-monthly"')
         for section in page.context['sections']:
@@ -319,18 +326,4 @@ class TestUsageTrends(MetricsTestCase):
             self.assertEqual(rows, [report['headers'], *[[str(cell) for cell in row] for row in report['rows']]])
         self.client.logout()
         response = self.client.get(reverse('usage_stats'), {**params, 'export': 'datasets-monthly'})
-        self.assertEqual(response.status_code, 403)
-
-    def test_account_age_csv_contains_only_the_pie_data(self):
-        self.client.force_login(self.admin)
-        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
-        page = self.client.get(reverse('usage_stats'), params)
-        age = next(s for s in page.context['sections'] if s['title'] == 'Dataset viewers by account age')
-        exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'account-age'})
-        rows = list(csv.DictReader(StringIO(exported.content.decode())))
-        self.assertEqual({row['Section'] for row in rows}, {'Dataset viewers by account age'})
-        self.assertEqual([(r['Metric'], int(r['Count'])) for r in rows],
-                         [(r['label'], r['count']) for r in age['rows']])
-        self.client.logout()
-        response = self.client.get(reverse('usage_stats'), {**params, 'export': 'account-age'})
         self.assertEqual(response.status_code, 403)

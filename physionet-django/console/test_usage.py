@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from console.usage import usage_metrics, usage_sections
-from project.models import AccessLog, PublishedProject
+from project.models import AccessLog, CitingWork, CitingWorksRefresh, PublishedProject
 from user.models import CredentialApplication, User
 
 
@@ -44,10 +44,6 @@ class TestUsageMetrics(MetricsTestCase):
         categories = {row['label']: row['count'] for row in metrics['Dataset viewers by researcher category']}
         self.assertEqual(categories, {'Industry Researcher': 1, 'No approved credential application': 1})
         self.assertEqual(self.overview(metrics)['Viewers with an approved credential application'], 1)
-
-    def test_course_use_is_declared_in_latest_approved_credential(self):
-        rows = {row['label']: row['count'] for row in self.metrics()['Declared course use']}
-        self.assertEqual(rows, {'I am taking a course using the data': 1, 'No approved credential application': 1})
 
     def test_excludes_other_content_types_and_orphaned_logs(self):
         self.create_log(self.active, self.coauthor, self.when)
@@ -262,7 +258,7 @@ class TestUsageMetrics(MetricsTestCase):
         self.assertEqual(missing['coverage_percentage'], 0.0)
         self.assertIsNone(missing['rows'][0]['available_percentage'])
 
-    def test_usage_screen_hides_course_use_and_empty_percentage_columns_but_csv_keeps_course(self):
+    def test_usage_page_and_csv_leave_out_course_use_and_hide_empty_percentage_columns(self):
         self.client.force_login(self.admin)
         params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
         page = self.client.get(reverse('usage_stats'), params)
@@ -277,7 +273,8 @@ class TestUsageMetrics(MetricsTestCase):
         versions = sections['Registered viewers by dataset version']['rows']
         self.assertEqual([row['count'] for row in versions], [2, 1])
         exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'csv'})
-        self.assertContains(exported, 'Declared course use')
+        # Course use is in the credentialed users CSV on the users page instead.
+        self.assertNotContains(exported, 'Declared course use')
 
     def test_usage_country_summary_keeps_missing_groups_separate_and_csv_complete(self):
         from unittest.mock import patch
@@ -306,6 +303,14 @@ class TestUsageMetrics(MetricsTestCase):
             self.assertEqual(countries['rows'][-1], {
                 'label': 'Other countries (2)', 'count': 3, 'percentage': 3.61, 'available_percentage': 3.85})
             self.assertEqual(sum(row['count'] for row in countries['rows']), 78)
+            chart = countries['period_chart']
+            self.assertEqual(chart['labels'], [f'Country {i}' for i in range(10)] + ['Other countries (2)'])
+            self.assertEqual(sum(chart['series'][0]['values']), 78)
+            # The chart line uses the same approved-application denominator as the country table.
+            self.assertNotContains(page, '78 / 83 registered viewers')
+            self.assertContains(page, 'Each viewer is counted once over the whole period. Country information '
+                                      'available for\n        78 / 78 viewers with an approved application')
+            self.assertContains(page, 'title="Includes all rows, including those not shown in the chart"')
             self.assertEqual(countries['unavailable_rows'], [])
             self.assertEqual(countries['without_approval']['total'], 5)
             self.assertEqual(countries['approved_group_total'], 78)
@@ -316,6 +321,8 @@ class TestUsageMetrics(MetricsTestCase):
             full = self.client.get(url, {**params, 'show_all_countries': 1})
             all_countries, all_versions = full.context['sections']
             self.assertEqual(all_countries['page'].paginator.count, 12)
+            # The chart keeps the period totals while the table is paginated.
+            self.assertEqual(all_countries['period_chart'], chart)
             self.assertEqual(len(all_versions['rows']), 10)
             self.assertNotIn('page', all_versions)
             collapsed_query = parse_qs(urlsplit(all_countries['toggle_url']).query)
@@ -325,6 +332,39 @@ class TestUsageMetrics(MetricsTestCase):
             self.assertEqual(len(rows), 38)
             self.assertFalse(any(row['Metric'].startswith('Other countries') for row in rows))
             self.assertTrue(any(row['Metric'] == 'No approved credential application' for row in rows))
+
+    def test_category_period_chart_shows_viewers_with_information_and_exports_period_totals(self):
+        self.client.force_login(self.admin)
+        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+        page = self.client.get(reverse('usage_stats'), params)
+        category = next(section for section in page.context['sections'] if section['key'] == 'category')
+        self.assertEqual(category['period_chart']['labels'], ['Industry Researcher'])
+        self.assertEqual(category['period_chart']['series'][0]['values'], [1])
+        self.assertContains(page, 'Total for the selected period')
+        self.assertContains(page, 'id="usage-category-period"')
+        # Card titles share the metrics heading style used on the users page.
+        self.assertContains(page, '<div class="metrics-headings"')
+
+        exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'category-period'})
+        self.assertEqual(exported['Content-Disposition'], 'attachment; filename="usage-category-period-stats.csv"')
+        rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(exported.content.decode()))}
+        self.assertEqual(rows, {'Industry Researcher': '1', 'No approved credential application': '1'})
+
+    def test_dataset_period_charts_rank_the_top_10_and_export_period_totals(self):
+        self.client.force_login(self.admin)
+        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+        page = self.client.get(reverse('usage_stats'), params)
+        by_key = {section['key']: section for section in page.context['sections']}
+        datasets = by_key['top_datasets']['period_chart']
+        self.assertEqual(datasets['labels'], [self.dataset.slug])
+        self.assertEqual(datasets['series'][0]['values'], [2])
+        versions = by_key['versions']
+        self.assertEqual(versions['period_chart']['labels'], [row['label'] for row in versions['rows']])
+        self.assertContains(page, "the bars don't add up to the total number of viewers")
+
+        exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'top_datasets-period'})
+        rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(exported.content.decode()))}
+        self.assertEqual(rows, {self.dataset.slug: '2'})
 
     def test_usage_overview_includes_approved_viewer_percentage_without_extra_column(self):
         self.client.force_login(self.admin)
@@ -336,3 +376,68 @@ class TestUsageMetrics(MetricsTestCase):
         self.assertEqual(approved['percentage'], 50.0)
         self.assertFalse(overview['show_percentage'])
         self.assertContains(response, '50.00% of all viewers')
+
+    def test_viewers_by_resource_type_and_access_policy(self):
+        software = PublishedProject.objects.filter(resource_type_id=1).first()
+        self.create_log(software, self.coauthor, self.when)
+        self.create_log(software, self.viewer, self.when)
+        credentialed = PublishedProject.objects.filter(resource_type_id=0).exclude(
+            core_project=self.dataset.core_project).first()
+        PublishedProject.objects.filter(pk=self.dataset.pk).update(access_policy=0)
+        PublishedProject.objects.filter(pk=self.version.pk).update(access_policy=0)
+        PublishedProject.objects.filter(pk=credentialed.pk).update(access_policy=2)
+        self.create_log(credentialed, self.viewer, self.when)
+
+        metrics = self.metrics()
+        # Every viewer is counted once per resource type, out of all three project viewers.
+        self.assertEqual(metrics['What kinds of resources do people view?'], [
+            {'label': 'Datasets', 'count': 2, 'percentage': 66.67},
+            {'label': 'Software', 'count': 2, 'percentage': 66.67},
+        ])
+        self.assertEqual(metrics['Are the datasets people view open, restricted or credentialed?'], [
+            {'label': 'Open', 'count': 2, 'percentage': 100.0},
+            {'label': 'Credentialed', 'count': 1, 'percentage': 50.0},
+        ])
+
+    def test_citations_by_kind_and_most_cited_datasets(self):
+        other = PublishedProject.objects.filter(resource_type_id=0).exclude(
+            core_project=self.dataset.core_project).first()
+        for index, (project, published, cites_dataset, cites_publication) in enumerate([
+            (self.dataset, date(2020, 3, 1), True, False),
+            (self.dataset, date(2020, 4, 1), True, True),
+            (self.dataset, date(2020, 5, 1), False, True),
+            (other, date(2020, 6, 1), True, False),
+            # Outside the selected dates, or without a date: not counted.
+            (self.dataset, date(2019, 12, 31), True, False),
+            (self.dataset, None, True, False),
+        ]):
+            CitingWork.objects.create(
+                core_project=project.core_project, openalex_id=f'W{index}', title=f'Work {index}',
+                publication_date=published, cites_dataset=cites_dataset, cites_publication=cites_publication)
+        CitingWorksRefresh.objects.create(core_project=self.dataset.core_project, refresh_datetime=self.when,
+                                          fetch_datetime=self.when)
+
+        metrics = self.metrics()
+        self.assertEqual(metrics['Do papers cite the dataset or its original publication?'], [
+            {'label': 'The dataset only', 'count': 2, 'percentage': 50.0},
+            {'label': 'The original publication only', 'count': 1, 'percentage': 25.0},
+            {'label': 'Both the dataset and the publication', 'count': 1, 'percentage': 25.0},
+        ])
+        self.assertEqual(metrics['Which datasets are cited most?'], [
+            {'label': self.dataset.slug, 'count': 3, 'percentage': None},
+            {'label': other.slug, 'count': 1, 'percentage': None},
+        ])
+
+        self.client.force_login(self.admin)
+        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+        page = self.client.get(reverse('usage_stats'), params)
+        self.assertContains(page, 'id="usage-citation_kinds-period"')
+        self.assertContains(page, 'Citations have been retrieved from OpenAlex for 1 / ')
+        html = page.content.decode()
+        # Citations come after the viewer sections.
+        self.assertLess(html.index('Dataset viewers by account age'), html.index('Which datasets are cited most?'))
+        exported = self.client.get(reverse('usage_stats'), {**params, 'export': 'cited_datasets-period'})
+        self.assertEqual(exported['Content-Disposition'],
+                         'attachment; filename="usage-cited_datasets-period-stats.csv"')
+        rows = {row['Metric']: row['Count'] for row in csv.DictReader(StringIO(exported.content.decode()))}
+        self.assertEqual(rows, {self.dataset.slug: '3', other.slug: '1'})
