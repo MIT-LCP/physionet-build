@@ -132,6 +132,27 @@ class AnnotationAPITests(BaseTest):
         self.assertEqual(response["description"], "Base test collection")
         self.assertEqual(response["created_by"], self.user.id)
 
+    def test_urls_include_the_api_version_and_old_urls_still_work(self):
+        self.assertEqual(reverse("annotation:annotation-collection-create"),
+                         "/api/v1/annotations/collection/create/")
+        self.assertEqual(reverse("annotation:annotation-type-create"), "/api/v1/annotations/type/create/")
+        self.assertEqual(reverse("annotation:annotation-create-view", args=["example"]),
+                         "/api/v1/annotations/collections/example/")
+        self.access_token = AccessToken.objects.create(
+            user=self.user,
+            scope="annotations:collections:write",
+            expires=timezone.now() + timedelta(seconds=300),
+            token="secret-access-token-key",
+            application=self.application,
+        )
+        response = self.client.post(
+            "/api/annotations/collection/create/",
+            data={"slug": "legacy-collection", "name": "Legacy collection"},
+            format="json",
+            HTTP_AUTHORIZATION=self._create_authorization_header(self.access_token.token),
+        )
+        self.assertEqual(response.status_code, 201)
+
     def test_create_annotation_collection_wrong_scope(self):
         self.access_token = AccessToken.objects.create(
             user=self.user,
