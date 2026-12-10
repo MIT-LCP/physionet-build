@@ -51,7 +51,8 @@ from project import openalex
 from project.authorization.access import can_access_project
 from project.validators import validate_abstract_word_count
 from user.enums import TrainingStatus
-from user.models import Orcid, PersonalAccessToken, Training, TrainingType, User
+from user.linked_accounts import sync_user
+from user.models import LinkedAccount, Orcid, PersonalAccessToken, Training, TrainingType, User
 from user.test_views import TestMixin, prevent_request_warnings
 from project.views import ARCHIVE_VIEW_DAYS, _format_chart_data
 
@@ -1230,12 +1231,15 @@ class TestAccessPublished(TestMixin):
         authors = list(project.authors.order_by('display_order'))
         url = reverse('published_project', args=(project.slug, project.version))
 
-        Orcid.objects.filter(user__in=[a.user for a in authors]).delete()
+        users = [a.user for a in authors]
+        Orcid.objects.filter(user__in=users).delete()
+        LinkedAccount.objects.filter(user__in=users, provider=LinkedAccount.Provider.ORCID).delete()
         response = self.client.get(url)
         self.assertNotContains(response, 'class="author-orcid"')
 
         orcid_id = '0000-0002-1825-0097'
         Orcid.objects.create(user=authors[0].user, orcid_id=orcid_id)
+        sync_user(authors[0].user, LinkedAccount.Provider.ORCID)
         response = self.client.get(url)
         self.assertContains(response, 'class="author-orcid"', count=1)
         self.assertContains(response, f'href="{settings.ORCID_DOMAIN}/{orcid_id}"')
@@ -2486,7 +2490,9 @@ class TestDataAccessRequestsInbox(TestMixin):
 
     def test_requester_orcid_shown(self):
         self._make_request('Orcid study')
-        Orcid.objects.create(user=User.objects.get(username=self.REQUESTER), orcid_id='0000-0002-8983-9907')
+        requester = User.objects.get(username=self.REQUESTER)
+        Orcid.objects.create(user=requester, orcid_id='0000-0002-8983-9907')
+        sync_user(requester, LinkedAccount.Provider.ORCID)
 
         self.assertContains(self._get(), 'https://orcid.org/0000-0002-8983-9907')
 

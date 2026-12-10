@@ -30,9 +30,8 @@ from oauthlib.oauth2.rfc6749.errors import InvalidGrantError
 
 from physionet.urls import urlpatterns as root_urlpatterns
 from user import views
-from user.linked_accounts import sync_user
 from user.models import LinkedAccount, Orcid
-from user.test_linked_accounts import assert_linked_account_matches
+from user.test_linked_accounts import assert_linked_account_matches, make_linked_orcid
 
 User = get_user_model()
 
@@ -266,8 +265,8 @@ class OrcidLinkTests(TestCase):
         other = User.objects.create_user(
             username='orcidother', email='orcidother@example.com', password='testpass123',
         )
-        return Orcid.objects.create(
-            user=other, orcid_id=ORCID_TOKEN['orcid'], name='Other User', access_token=NEW_ACCESS_TOKEN,
+        return make_linked_orcid(
+            other, orcid_id=ORCID_TOKEN['orcid'], name='Other User', access_token=NEW_ACCESS_TOKEN,
         )
 
     def assert_link_refused(self, response):
@@ -291,7 +290,7 @@ class OrcidLinkTests(TestCase):
         self.assertNotContains(response, 'name="remove_orcid"')
 
     def test_settings_page_with_link(self):
-        Orcid.objects.create(user=self.user, orcid_id=ORCID_TOKEN['orcid'])
+        make_linked_orcid(self.user, orcid_id=ORCID_TOKEN['orcid'])
         response = self.client.get(reverse('edit_orcid'))
 
         self.assertContains(response, f"{settings.ORCID_DOMAIN}/{ORCID_TOKEN['orcid']}")
@@ -410,8 +409,7 @@ class OrcidLinkTests(TestCase):
         )
 
     def test_link_id_in_linked_accounts_of_another_user_keeps_own_link(self):
-        own_link = Orcid.objects.create(user=self.user, orcid_id=OTHER_ORCID_ID, name='Own Name')
-        sync_user(self.user, LinkedAccount.Provider.ORCID)
+        own_link = make_linked_orcid(self.user, orcid_id=OTHER_ORCID_ID, name='Own Name')
         create_other_user_linked_account('orcidother', ORCID_TOKEN['orcid'])
 
         response = self.link(ORCID_TOKEN)
@@ -447,8 +445,7 @@ class OrcidLinkTests(TestCase):
 
     def test_link_own_id_again_other_database_error_keeps_own_link(self):
         # The user's own rows hold the iD, which is not a clash with another user.
-        Orcid.objects.create(user=self.user, orcid_id=ORCID_TOKEN['orcid'], name='Own Name')
-        sync_user(self.user, LinkedAccount.Provider.ORCID)
+        make_linked_orcid(self.user, orcid_id=ORCID_TOKEN['orcid'], name='Own Name')
 
         with patch('user.views.sync_user', side_effect=IntegrityError('test error')):
             with self.assertLogs('django.request', 'ERROR'):
@@ -470,7 +467,7 @@ class OrcidLinkTests(TestCase):
         self.assertEqual(other_link.access_token, NEW_ACCESS_TOKEN)
 
     def test_link_id_of_another_user_keeps_own_link(self):
-        own_link = Orcid.objects.create(user=self.user, orcid_id=OTHER_ORCID_ID, name='Own Name')
+        own_link = make_linked_orcid(self.user, orcid_id=OTHER_ORCID_ID, name='Own Name')
         other_link = self.create_other_user_link()
 
         response = self.link(ORCID_TOKEN)
@@ -558,7 +555,7 @@ class OrcidLinkTests(TestCase):
         self.assertFalse(Orcid.objects.filter(user=self.user).exists())
 
     def test_unlink_deletes_the_row(self):
-        Orcid.objects.create(user=self.user, orcid_id=OTHER_ORCID_ID)
+        make_linked_orcid(self.user, orcid_id=OTHER_ORCID_ID)
         other_link = self.create_other_user_link()
 
         response = self.client.post(reverse('edit_orcid'), {'remove_orcid': '1'})
@@ -581,10 +578,8 @@ class OrcidLinkTests(TestCase):
         self.assertEqual(Orcid.objects.count(), orcid_count)
 
     def test_unlink_deletes_linked_account(self):
-        Orcid.objects.create(user=self.user, orcid_id=OTHER_ORCID_ID)
-        sync_user(self.user, LinkedAccount.Provider.ORCID)
+        make_linked_orcid(self.user, orcid_id=OTHER_ORCID_ID)
         other_link = self.create_other_user_link()
-        sync_user(other_link.user, LinkedAccount.Provider.ORCID)
 
         self.client.post(reverse('edit_orcid'), {'remove_orcid': '1'})
 
@@ -630,7 +625,7 @@ class OrcidLoginTests(TestCase):
         user = User.objects.create_user(
             username='orcidlogin', email='orcidlogin@example.com', password='testpass123', is_active=is_active,
         )
-        Orcid.objects.create(user=user, orcid_id=ORCID_TOKEN['orcid'])
+        make_linked_orcid(user, orcid_id=ORCID_TOKEN['orcid'])
         return user
 
     def activation_url(self, user, token):
@@ -1047,7 +1042,7 @@ class OrcidUserHelperTests(TestCase):
         self.assertIsNone(user.get_orcid_id())
 
     def test_helpers_with_link(self):
-        Orcid.objects.create(user=self.user, orcid_id=ORCID_TOKEN['orcid'])
+        make_linked_orcid(self.user, orcid_id=ORCID_TOKEN['orcid'])
         user = self.fresh_user()
 
         self.assertTrue(user.has_orcid())
