@@ -29,15 +29,8 @@
     {% if section.access_trend %}{% include 'console/access_demographic_trend.html' with trend=section.access_trend csv_query=section.access_trend_query %}{% endif %}
     {% if section.country_trend %}{% include 'console/usage_country_trend.html' with country_trend=section.country_trend %}{% endif %}
     {% if section.dataset_trend %}{% include 'console/usage_dataset_trend.html' %}{% endif %}
-    {% if section.pie_chart %}
-    {% with pie_id=section.pie_id|default:'usage-account-age' %}
-    <div data-metrics-chart="{{ pie_id }}" data-title="{{ section.title }}" data-label="{{ section.count_header }} by account creation period. Exact values are in the table below."></div>
-    {{ section.pie_chart|json_script:pie_id }}
-    {% include 'console/metrics_chart_downloads.html' with chart_id=pie_id csv_query=section.pie_export_query %}
-    {% endwith %}
-    {% endif %}
     {% if section.category_trend %}{% include 'console/usage_category_trend.html' %}{% endif %}
-    {% if section.access_trend or section.country_trend or section.category_trend or section.dataset_trend or section.pie_chart %}<details><summary>{% if section.access_trend %}Show period table and coverage{% elif section.country_trend %}Show country table and coverage{% elif section.category_trend %}Show researcher category table and coverage{% elif section.pie_chart %}Show account age table{% else %}Show period ranking table{% endif %}</summary>{% endif %}
+    {% if section.access_trend or section.country_trend or section.category_trend or section.dataset_trend or section.collapse_table %}<details><summary>{% if section.access_trend %}Show period table and coverage{% elif section.country_trend %}Show country table and coverage{% elif section.category_trend %}Show researcher category table and coverage{% elif section.dataset_trend %}Show period ranking table{% else %}Show table{% endif %}</summary>{% endif %}
     {% if section.description %}<noscript><p>{{ section.description }}</p></noscript>{% endif %}
     {% if section.country_trend %}
     <p>Country information available for {{ section.coverage_count }} / {{ section.approved_group_total }} viewers with an approved application
@@ -79,6 +72,7 @@
           <th scope="col">{{ section.count_header|default:'Count' }}</th>
           {% if section.show_percentage != False %}<th scope="col">{{ section.percentage_header|default:'Percentage (%)' }}</th>{% endif %}
           {% if section.has_coverage %}<th scope="col">With information (%)</th>{% endif %}
+          {% if section.extra_header %}<th scope="col">{{ section.extra_header }}</th>{% endif %}
         </tr></thead>
         <tbody>
           {% for row in section.rows %}
@@ -87,6 +81,7 @@
               <small class="d-block">{{ row.percentage|floatformat:2 }}% of all viewers</small>{% endif %}</td>
             {% if section.show_percentage != False %}<td>{% if row.percentage is not None %}{{ row.percentage|floatformat:2 }}{% else %}—{% endif %}</td>{% endif %}
             {% if section.has_coverage %}<td>{% if row.available_percentage is not None %}{{ row.available_percentage|floatformat:2 }}{% else %}—{% endif %}</td>{% endif %}
+            {% if section.extra_header %}<td>{% if row.extra is not None %}{{ row.extra }}{% else %}—{% endif %}</td>{% endif %}
           </tr>
           {% empty %}
           <tr><td colspan="{{ section.column_count|default:3 }}">{% if section.has_coverage %}No recognized values available for this field.{% else %}No data available for the selected dates.{% endif %}</td></tr>
@@ -104,7 +99,7 @@
       {% if section.next_url %}<a href="{{ section.next_url }}">Next</a>{% endif %}
     </nav>
     {% endif %}
-    {% if section.access_trend or section.country_trend or section.category_trend or section.dataset_trend or section.pie_chart %}</details>{% endif %}
+    {% if section.access_trend or section.country_trend or section.category_trend or section.dataset_trend or section.collapse_table %}</details>{% endif %}
   </div>
 </div>
 {% if section.without_approval %}{% include 'console/usage_without_approval.html' with report=section.without_approval %}{% endif %}
