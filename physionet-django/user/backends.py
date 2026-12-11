@@ -91,13 +91,13 @@ class DualAuthModelBackend(ModelBackend):
 
 class OrcidAuthBackend(BaseBackend):
     """
-    This is a Base that allows authentication with orcid_profile.
+    This is a Base that allows authentication with an ORCID linked_account.
     """
-    def authenticate(self, request, orcid_profile=None):
-        if orcid_profile is None:
+    def authenticate(self, request, linked_account=None):
+        if linked_account is None:
             return None
 
-        user = orcid_profile.user
+        user = linked_account.user
         return user if self.user_can_authenticate(user) else None
 
     def user_can_authenticate(self, user):

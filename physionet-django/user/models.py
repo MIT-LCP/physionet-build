@@ -550,6 +550,13 @@ class User(AbstractBaseUser, PermissionsMixin):
         account = self._linked_orcid()
         return account.external_id if account else None
 
+    def get_orcid_profile_url(self):
+        """
+        Returns the URL of the user's ORCID profile, or None.
+        """
+        orcid_id = self.get_orcid_id()
+        return f'{settings.ORCID_DOMAIN}/{orcid_id}' if orcid_id else None
+
     def is_from_restricted_country(self):
         """
         Check if user registered from a geographically restricted country.

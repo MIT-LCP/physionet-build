@@ -29,7 +29,7 @@ import requests_mock
 from oauthlib.oauth2.rfc6749.errors import InvalidGrantError
 
 from physionet.urls import urlpatterns as root_urlpatterns
-from user import views
+from user import forms, views
 from user.models import LinkedAccount, Orcid
 from user.test_linked_accounts import assert_linked_account_matches, make_linked_orcid
 
@@ -87,8 +87,9 @@ urlpatterns = orcid_login_urlpatterns() + root_urlpatterns
 def create_other_user_linked_account(username, orcid_id):
     """
     Give another user a LinkedAccount row with this iD, but no Orcid row. The
-    views check the Orcid table first, so this stands in for another user
-    linking the same iD at the same moment: only the database refuses it.
+    "already linked" checks before saving refuse it; with those checks patched
+    to miss it, it stands in for another user linking the same iD at the same
+    moment, so only the database refuses it.
     """
     other = User.objects.create_user(username=username, email=f'{username}@example.com', password='testpass123')
     return LinkedAccount.objects.create(
@@ -261,6 +262,22 @@ class OrcidLinkTests(TestCase):
         mock_fetch_token.assert_called_once()
         return response
 
+    def link_with_check_missed(self, token):
+        """
+        Run link(token) with the check before saving answering "not in use", as if
+        another user linked the iD just after it. The check after the database
+        refuses the save runs for real.
+        """
+        real_check = views.held_by_another_user
+
+        def check(*args):
+            return False if mock_check.call_count == 1 else real_check(*args)
+
+        with patch('user.views.held_by_another_user', side_effect=check) as mock_check:
+            response = self.link(token)
+        self.assertEqual(mock_check.call_count, 2)
+        return response
+
     def create_other_user_link(self):
         other = User.objects.create_user(
             username='orcidother', email='orcidother@example.com', password='testpass123',
@@ -297,6 +314,38 @@ class OrcidLinkTests(TestCase):
         self.assertContains(response, 'name="remove_orcid"')
         self.assertNotContains(response, 'No ORCID iD linked.')
         self.assertNotContains(response, 'name="request_orcid"')
+
+    def test_settings_page_reads_linked_accounts(self):
+        # Linked only in the new table: a new row left without an old one, e.g.
+        # after an old row was deleted outside the views.
+        LinkedAccount.objects.create(
+            user=self.user, provider=LinkedAccount.Provider.ORCID, external_id=ORCID_TOKEN['orcid'],
+            linked_at=timezone.now(),
+        )
+
+        response = self.client.get(reverse('edit_orcid'))
+
+        self.assertContains(response, f"{settings.ORCID_DOMAIN}/{ORCID_TOKEN['orcid']}")
+        self.assertContains(response, 'name="remove_orcid"')
+        self.assertNotContains(response, 'name="request_orcid"')
+
+        response = self.client.post(reverse('edit_orcid'), {'remove_orcid': '1'})
+
+        self.assertContains(response, 'No ORCID iD linked.')
+        messages = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertEqual(messages, [])
+        self.assertFalse(LinkedAccount.objects.filter(user=self.user).exists())
+
+    def test_settings_page_with_empty_id(self):
+        # An old row with an empty iD can't be copied to the new table, so it
+        # doesn't count as linked.
+        Orcid.objects.create(user=self.user, orcid_id='')
+
+        response = self.client.get(reverse('edit_orcid'))
+
+        self.assertContains(response, 'No ORCID iD linked.')
+        self.assertContains(response, 'name="request_orcid"')
+        self.assertNotContains(response, 'name="remove_orcid"')
 
     @patch('user.views.OAuth2Session.fetch_token')
     def test_callback_requires_login(self, mock_fetch_token):
@@ -394,10 +443,10 @@ class OrcidLinkTests(TestCase):
         self.assertEqual(linked.external_id, OTHER_ORCID_ID)
         self.assertEqual(linked.provider_data, {'name': 'New Name'})
 
-    def test_link_id_in_linked_accounts_of_another_user_is_refused(self):
+    def test_link_clash_at_save_is_refused(self):
         other_linked = create_other_user_linked_account('orcidother', ORCID_TOKEN['orcid'])
 
-        response = self.link(ORCID_TOKEN)
+        response = self.link_with_check_missed(ORCID_TOKEN)
 
         # The Orcid row saved before the refusal is rolled back.
         self.assert_link_refused(response)
@@ -408,11 +457,11 @@ class OrcidLinkTests(TestCase):
             [other_linked.pk],
         )
 
-    def test_link_id_in_linked_accounts_of_another_user_keeps_own_link(self):
+    def test_link_clash_at_save_keeps_own_link(self):
         own_link = make_linked_orcid(self.user, orcid_id=OTHER_ORCID_ID, name='Own Name')
         create_other_user_linked_account('orcidother', ORCID_TOKEN['orcid'])
 
-        response = self.link(ORCID_TOKEN)
+        response = self.link_with_check_missed(ORCID_TOKEN)
 
         self.assert_link_refused(response)
         own_link.refresh_from_db()
@@ -479,6 +528,33 @@ class OrcidLinkTests(TestCase):
         other_link.refresh_from_db()
         self.assertEqual(other_link.name, 'Other User')
         self.assertEqual(other_link.access_token, NEW_ACCESS_TOKEN)
+
+    def test_link_id_in_linked_accounts_of_another_user_is_refused_before_saving(self):
+        own_link = make_linked_orcid(self.user, orcid_id=OTHER_ORCID_ID, name='Own Name')
+        create_other_user_linked_account('orcidother', ORCID_TOKEN['orcid'])
+
+        with patch('user.views.sync_user', wraps=views.sync_user) as mock_sync_user:
+            response = self.link(ORCID_TOKEN)
+
+        self.assert_link_refused(response)
+        mock_sync_user.assert_not_called()
+        own_link.refresh_from_db()
+        self.assertEqual(own_link.orcid_id, OTHER_ORCID_ID)
+        self.assertEqual(own_link.name, 'Own Name')
+        assert_linked_account_matches(self, self.user, LinkedAccount.Provider.ORCID)
+
+    def test_link_id_in_old_table_of_another_user_is_refused(self):
+        # Another user's old row that was never copied to the new table.
+        other = User.objects.create_user(
+            username='orcidother', email='orcidother@example.com', password='testpass123',
+        )
+        Orcid.objects.create(user=other, orcid_id=ORCID_TOKEN['orcid'])
+
+        response = self.link(ORCID_TOKEN)
+
+        self.assert_link_refused(response)
+        self.assertFalse(Orcid.objects.filter(user=self.user).exists())
+        self.assertFalse(LinkedAccount.objects.filter(user=self.user).exists())
 
     def test_expired_code_links_nothing(self):
         state = self.start_link()
@@ -696,6 +772,32 @@ class OrcidLoginTests(TestCase):
         # change that keeps less will change this; update the test then.
         self.assertEqual(self.client.session['orcid_token'], LOGIN_TOKEN)
 
+    def test_id_in_linked_accounts_logs_the_user_in(self):
+        user = User.objects.create_user(
+            username='orcidlogin', email='orcidlogin@example.com', password='testpass123', is_active=True,
+        )
+        LinkedAccount.objects.create(
+            user=user, provider=LinkedAccount.Provider.ORCID, external_id=LOGIN_TOKEN['orcid'],
+            linked_at=timezone.now(),
+        )
+
+        response = self.login(LOGIN_TOKEN)
+
+        self.assertRedirects(response, reverse('login'), fetch_redirect_response=False)
+        self.assertEqual(self.client.session[SESSION_KEY], str(user.pk))
+
+    def test_id_only_in_old_table_goes_to_sign_up(self):
+        # A link not yet copied to the new table is not used to log in.
+        user = User.objects.create_user(
+            username='orcidlogin', email='orcidlogin@example.com', password='testpass123', is_active=True,
+        )
+        Orcid.objects.create(user=user, orcid_id=LOGIN_TOKEN['orcid'])
+
+        response = self.login(LOGIN_TOKEN)
+
+        self.assertRedirects(response, reverse('orcid_register'), fetch_redirect_response=False)
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
     def test_invalid_id_token_does_not_log_in(self):
         self.create_linked_user(is_active=True)
         state = self.start_login()
@@ -892,14 +994,19 @@ class OrcidLoginTests(TestCase):
         linked = LinkedAccount.objects.get(user=user, provider=LinkedAccount.Provider.ORCID)
         self.assertEqual(linked.external_id, LOGIN_TOKEN['orcid'])
 
-    def test_register_id_in_linked_accounts_is_refused(self):
-        other_linked = create_other_user_linked_account('orcidother', LOGIN_TOKEN['orcid'])
+    def test_register_clash_at_save_is_refused(self):
+        # The other link is made after the ORCID login, which would otherwise log in
+        # as the other user.
         self.login(LOGIN_TOKEN)
+        other_linked = create_other_user_linked_account('orcidother', LOGIN_TOKEN['orcid'])
 
-        response = self.client.post(reverse('orcid_register'), {
-            'email': 'orcidnew@example.com', 'username': 'orcidnew', 'first_names': 'Orcid', 'last_name': 'New',
-            'privacy_policy': 'on',
-        })
+        # The form's check misses the other link, as if it was made just after; the
+        # view's own check after the database refuses the save runs for real.
+        with patch('user.forms.held_by_another_user', return_value=False):
+            response = self.client.post(reverse('orcid_register'), {
+                'email': 'orcidnew@example.com', 'username': 'orcidnew', 'first_names': 'Orcid', 'last_name': 'New',
+                'privacy_policy': 'on',
+            })
 
         # The user and Orcid row saved before the refusal are rolled back.
         self.assert_register_refused(response)
@@ -912,6 +1019,39 @@ class OrcidLoginTests(TestCase):
         )
         self.assertEqual(len(mail.outbox), 0)
         self.assertEqual(self.client.session['orcid_token'], LOGIN_TOKEN)
+
+    def test_register_id_in_linked_accounts_is_refused_before_saving(self):
+        # Another user links the iD after the ORCID login, before the sign-up.
+        self.login(LOGIN_TOKEN)
+        create_other_user_linked_account('orcidother', LOGIN_TOKEN['orcid'])
+
+        with patch('user.forms.sync_user', wraps=forms.sync_user) as mock_sync_user:
+            response = self.client.post(reverse('orcid_register'), {
+                'email': 'orcidnew@example.com', 'username': 'orcidnew', 'first_names': 'Orcid', 'last_name': 'New',
+                'privacy_policy': 'on',
+            })
+
+        self.assert_register_refused(response)
+        mock_sync_user.assert_not_called()
+        self.assertFalse(User.objects.filter(username='orcidnew').exists())
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_register_id_in_old_table_is_refused(self):
+        # Another user's old row that was never copied to the new table.
+        other = User.objects.create_user(
+            username='orcidother', email='orcidother@example.com', password='testpass123',
+        )
+        Orcid.objects.create(user=other, orcid_id=LOGIN_TOKEN['orcid'])
+        self.login(LOGIN_TOKEN)
+
+        response = self.client.post(reverse('orcid_register'), {
+            'email': 'orcidnew@example.com', 'username': 'orcidnew', 'first_names': 'Orcid', 'last_name': 'New',
+            'privacy_policy': 'on',
+        })
+
+        self.assert_register_refused(response)
+        self.assertFalse(User.objects.filter(username='orcidnew').exists())
+        self.assertEqual(len(mail.outbox), 0)
 
     def test_register_other_database_error_creates_nothing(self):
         # An IntegrityError that is not a clash with another user's link is not
@@ -1023,7 +1163,7 @@ class OrcidLoginDisabledTests(TestCase):
 
 
 class OrcidUserHelperTests(TestCase):
-    """User.has_orcid() and User.get_orcid_id()."""
+    """User.has_orcid(), User.get_orcid_id() and User.get_orcid_profile_url()."""
 
     def setUp(self):
         self.user = User.objects.create_user(
@@ -1040,6 +1180,7 @@ class OrcidUserHelperTests(TestCase):
 
         self.assertFalse(user.has_orcid())
         self.assertIsNone(user.get_orcid_id())
+        self.assertIsNone(user.get_orcid_profile_url())
 
     def test_helpers_with_link(self):
         make_linked_orcid(self.user, orcid_id=ORCID_TOKEN['orcid'])
@@ -1047,6 +1188,7 @@ class OrcidUserHelperTests(TestCase):
 
         self.assertTrue(user.has_orcid())
         self.assertEqual(user.get_orcid_id(), ORCID_TOKEN['orcid'])
+        self.assertEqual(user.get_orcid_profile_url(), f"{settings.ORCID_DOMAIN}/{ORCID_TOKEN['orcid']}")
 
     def test_helpers_ignore_an_empty_id(self):
         # An old row with an empty iD (which auth_orcid could leave before it
@@ -1057,6 +1199,7 @@ class OrcidUserHelperTests(TestCase):
 
         self.assertFalse(user.has_orcid())
         self.assertIsNone(user.get_orcid_id())
+        self.assertIsNone(user.get_orcid_profile_url())
 
     def test_helpers_read_the_linked_account(self):
         with self.subTest('old row only'):

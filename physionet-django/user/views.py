@@ -58,7 +58,7 @@ from training.models import Course
 from requests_oauthlib import OAuth2Session
 from user import forms, validators
 from user.awsverification import aws_verification_available
-from user.linked_accounts import LinkedAccountError, held_by_another_user, sync_user
+from user.linked_accounts import DELETED, LinkedAccountError, held_by_another_user, sync_user
 from user.models import (
     AssociatedEmail,
     CodeOfConduct,
@@ -770,22 +770,16 @@ def edit_orcid(request):
             return redirect(authorization_url)
 
         if 'remove_orcid' in request.POST:
-            try:
-                with transaction.atomic():
-                    Orcid.objects.get(user=request.user).delete()
-                    sync_user(request.user, LinkedAccount.Provider.ORCID)
-                orcid_html = None
-            except ObjectDoesNotExist:
+            with transaction.atomic():
+                deleted, _ = Orcid.objects.filter(user=request.user).delete()
+                result = sync_user(request.user, LinkedAccount.Provider.ORCID)
+            # sync_user removes a new row left without an old one, so this is
+            # only an error if neither table had a row.
+            if not deleted and result != DELETED:
                 messages.error(request, 'Object Does Not Exist Error: tried to unlink an object which does not exist.')
-                orcid_html = None
 
-    else:
-        try:
-            orcid_html = Orcid.objects.get(user=request.user)
-        except ObjectDoesNotExist:
-            orcid_html = None
-
-    return render(request, 'user/edit_orcid.html', {'orcid': orcid_html})
+    orcid_url = request.user.get_orcid_profile_url()
+    return render(request, 'user/edit_orcid.html', {'orcid_url': orcid_url})
 
 @login_required
 @disallow_during_maintenance
@@ -814,13 +808,11 @@ def auth_orcid(request):
 
     if token_valid:
         orcid_id = token.get('orcid')
-        orcid_profile = Orcid.objects.filter(orcid_id=orcid_id).first()
-        if orcid_profile and orcid_profile.user != request.user:
+        if held_by_another_user(request.user, LinkedAccount.Provider.ORCID, orcid_id):
             messages.error(request, 'This ORCID account is already in use by another account!')
             return redirect('edit_orcid')
 
-        if orcid_profile is None:
-            orcid_profile = Orcid.objects.filter(user=request.user).first() or Orcid(user=request.user)
+        orcid_profile = Orcid.objects.filter(user=request.user).first() or Orcid(user=request.user)
 
         orcid_profile.orcid_id = orcid_id
         orcid_profile.name = token.get('name')
@@ -876,18 +868,20 @@ def auth_orcid_login(request):
 
     if token_valid:
         orcid_id = token.get('orcid')
-        orcid_profile = Orcid.objects.filter(orcid_id=orcid_id).first()
+        account = LinkedAccount.objects.filter(
+            provider=LinkedAccount.Provider.ORCID, external_id=orcid_id,
+        ).select_related('user').first()
 
-        if orcid_profile is None:
+        if account is None:
             request.session['orcid_token'] = token
             return redirect('orcid_register')
 
-        user = authenticate(orcid_profile=orcid_profile)
+        user = authenticate(linked_account=account)
         if user is None:
             return render(
                 request,
                 'user/register_done.html',
-                {'email': orcid_profile.user.email, 'sso': False},
+                {'email': account.user.email, 'sso': False},
             )
 
         auth_login(request, user, backend='user.backends.OrcidAuthBackend')
