@@ -918,11 +918,13 @@ class ActivationForm(forms.Form):
         # Check that the two password entries match
         password1 = self.cleaned_data.get('password1')
         password2 = self.cleaned_data.get('password2')
-        if password1 and password2 and password1 != password2:
+        if not password1:
+            # password1 is missing or invalid, and has its own error
+            return password1
+        if password2 and password1 != password2:
             raise forms.ValidationError("The passwords don't match")
 
-        password_validation.validate_password(
-            self.cleaned_data.get('password1'), user=self.user)
+        password_validation.validate_password(password1, user=self.user)
 
         return password1
 

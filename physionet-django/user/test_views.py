@@ -480,6 +480,52 @@ class TestPublic(TestMixin):
 
         self.client.get(reverse('activate_user', args=(uidb64, token)))
 
+    def _register_for_activation(self):
+        """Register a new account and return its activation link's uidb64 and token."""
+        self.client.logout()
+        with offset_system_clock(seconds=-60):
+            self.client.get(reverse('register'))
+        self.client.post(reverse('register'), data={
+            'email': 'jackreacher@mit.edu', 'username': 'awesomeness',
+            'first_names': 'Jack', 'last_name': 'Reacher', 'privacy_policy': 'True'})
+        return re.findall(
+            r'http://localhost:8000/activate/'
+            r'(?P<uidb64>[0-9A-Za-z_\-]+)/(?P<token>[0-9A-Za-z]{1,13}-[0-9A-Za-z]{1,32})/',
+            mail.outbox[-1].body)[0]
+
+    def test_activation_without_first_password_shows_form_error(self):
+        """A missing first password is reported as a form error, not a server error."""
+        uidb64, token = self._register_for_activation()
+        self.client.get(reverse('activate_user', args=(uidb64, token)))
+
+        response = self.client.post(reverse('activate_user', args=(uidb64, 'user-activation')),
+                                    data={'password2': 'Very5trongt0t@11y'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, 'user/activate_user.html')
+        self.assertIn('password1', response.context['form'].errors)
+        self.assertFalse(User.objects.get(email='jackreacher@mit.edu').is_active)
+
+    def test_activation_post_requires_the_activation_session(self):
+        """Without a valid activation link in the session, the form isn't processed."""
+        uidb64, _ = self._register_for_activation()
+
+        response = self.client.post(reverse('activate_user', args=(uidb64, 'user-activation')),
+                                    data={'password1': 'Very5trongt0t@11y',
+                                          'password2': 'Very5trongt0t@11y'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, 'user/activate_user_complete.html')
+        self.assertNotIn('form', response.context)
+        self.assertFalse(User.objects.get(email='jackreacher@mit.edu').is_active)
+
+    def test_activation_post_with_unknown_user(self):
+        """An activation POST for an unknown account shows the invalid link page."""
+        self.client.logout()
+        response = self.client.post(reverse('activate_user', args=('MA', 'user-activation')),
+                                    data={'password1': 'Very5trongt0t@11y',
+                                          'password2': 'Very5trongt0t@11y'})
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, 'user/activate_user_complete.html')
+
     def test_purgeaccounts(self):
         """
         Test automatic deletion of unactivated accounts.
