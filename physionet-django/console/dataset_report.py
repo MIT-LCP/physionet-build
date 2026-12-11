@@ -263,7 +263,8 @@ def contributor_report(report):
     """
     by_key = {section['key']: section for section in report['sections']}
     breakdowns = []
-    for key in CONTRIBUTOR_BREAKDOWNS:
+    # Open datasets have no access grants, so their report has no breakdowns of people.
+    for key in (key for key in CONTRIBUTOR_BREAKDOWNS if key in by_key):
         section = by_key[key]
         rows = [(row['label'], row['count']) for row in section['rows'] if row['count']]
         breakdowns.append({
@@ -274,5 +275,6 @@ def contributor_report(report):
         })
     versions = [(visit['label'], visit['count'], download['count'])
                 for visit, download in zip(by_key['version_visits']['rows'], by_key['version_downloads']['rows'])]
-    return {'totals': by_key['overview']['rows'], 'trend': report['trend'], 'breakdowns': breakdowns,
-            'versions': versions}
+    totals = by_key['overview']['rows']
+    return {'totals': totals, 'trend': report['trend'], 'breakdowns': breakdowns, 'versions': versions,
+            'has_activity': any(row['count'] for row in totals)}

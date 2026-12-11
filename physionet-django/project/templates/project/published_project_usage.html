@@ -34,7 +34,10 @@
     <p class="small text-muted mb-0">Leave the dates empty to cover the project from its first release to today.</p>
   </form>
 
-  {% if report %}
+  {% if report and not report.has_activity %}
+  <p class="alert alert-secondary">No access grants, site visits or AWS downloads were recorded for this project in the selected dates.</p>
+  {% elif report %}
+  {% if open_access %}<p class="alert alert-info">This project is open access, so no access grants are recorded. Only site visits and AWS downloads are shown.</p>{% endif %}
   <div class="card mb-3">
     <div class="card-header"><h2 class="h5 mb-0">Overview</h2></div>
     <div class="card-body">
@@ -53,6 +56,7 @@
     </div>
   </div>
 
+  {% if report.trend %}
   <div class="card mb-3">
     <div class="card-header"><h2 class="h5 mb-0">{{ report.trend.title }}</h2></div>
     <div class="card-body">
@@ -67,6 +71,8 @@
       </details>
     </div>
   </div>
+
+  {% endif %}
 
   {% for breakdown in report.breakdowns %}
   <div class="card mb-3">

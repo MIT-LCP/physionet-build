@@ -2120,7 +2120,7 @@ def published_project_usage(request, project_slug):
     Who was granted access to the versions of a published project that the user authored, and how they used it.
     """
     # Imported here so the project app doesn't load the console metrics at startup.
-    from console.dataset_report import ReportPeriodForm, contributor_report, dataset_report
+    from console.dataset_report import ReportPeriodForm, contributor_report, dataset_report, without_access_grants
 
     user = request.user
     projects = list(PublishedProject.objects.filter(slug=project_slug, authors__user=user)
@@ -2138,9 +2138,13 @@ def published_project_usage(request, project_slug):
         start, end = form.cleaned_data['start_date'], form.cleaned_data['end_date']
     else:
         start, end = timezone.localdate(projects[0].publish_datetime), timezone.localdate()
-    report = contributor_report(dataset_report(projects, start, end))
+    report = dataset_report(projects, start, end)
+    open_access = all(project.access_policy == AccessPolicy.OPEN for project in projects)
+    if open_access:
+        report = without_access_grants(report)
     return render(request, 'project/published_project_usage.html', {
-        **context, 'report': report, 'start_date': start, 'end_date': end,
+        **context, 'report': contributor_report(report), 'open_access': open_access,
+        'start_date': start, 'end_date': end,
         'versions': [project.version for project in projects],
     })
 

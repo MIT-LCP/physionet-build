@@ -161,6 +161,26 @@ class TestPublishedProjectUsage(DatasetReportTestCase):
         self.assertIn(5, [count for _, count in ages['rows']])
         self.assertEqual(sum(ages['chart']['series'][0]['values']), 5)
 
+    def test_open_projects_show_only_site_visits_and_aws_downloads(self):
+        PublishedProject.objects.filter(pk__in=[self.dataset.pk, self.version.pk]).update(
+            access_policy=AccessPolicy.OPEN)
+        self.client.force_login(self.viewer)
+        page = self.client.get(reverse('published_project_usage', args=[self.dataset.slug]),
+                               {'start_date': '2020-01-01', 'end_date': '2020-12-31'})
+        report = page.context['report']
+        self.assertEqual(report['breakdowns'], [])
+        self.assertIsNone(report['trend'])
+        self.assertNotIn('Unique users granted access', [row['label'] for row in report['totals']])
+        self.assertContains(page, 'This project is open access')
+
+    def test_dates_without_activity_show_a_message(self):
+        self.client.force_login(self.viewer)
+        page = self.client.get(reverse('published_project_usage', args=[self.dataset.slug]),
+                               {'start_date': '2021-01-01', 'end_date': '2021-12-31'})
+        self.assertFalse(page.context['report']['has_activity'])
+        self.assertContains(page, 'No access grants, site visits or AWS downloads were recorded')
+        self.assertNotContains(page, 'data-metrics-chart=')
+
     def test_other_users_cannot_see_the_page_but_stats_staff_can(self):
         url = reverse('published_project_usage', args=[self.dataset.slug])
         self.client.force_login(self.other)
