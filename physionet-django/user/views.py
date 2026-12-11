@@ -22,7 +22,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.template import loader
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
-from django.utils.crypto import constant_time_compare, get_random_string
+from django.utils.crypto import get_random_string
 from django.utils.decorators import method_decorator
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
@@ -42,7 +42,6 @@ from oauth2_provider.models import (
     get_device_grant_model,
     get_refresh_token_model,
 )
-from oauthlib.oauth2.rfc6749.errors import InvalidGrantError, OAuth2Error
 
 from physionet import utility
 from physionet.middleware.maintenance import (
@@ -55,11 +54,10 @@ from physionet.settings.base import StorageTypes
 from project.models import Author, DUASignature, PublishedProject
 from training.forms import CourseForm
 from training.models import Course
-from requests_oauthlib import OAuth2Session
-from user import forms, validators
+from user import forms
 from user.awsverification import aws_verification_available
-from user.linked_accounts import DELETED, LinkedAccountError, held_by_another_user, sync_user
-from user.providers import _describe_orcid_reply
+from user.linked_accounts import DELETED, PROVIDERS, LinkedAccountError, held_by_another_user, sync_user
+from user.providers import AUTH_PROVIDERS, LINK, LOGIN, ProviderError
 from user.models import (
     AssociatedEmail,
     CodeOfConduct,
@@ -733,211 +731,156 @@ def edit_tokens(request):
     return response
 
 
+def _start_link(request, provider):
+    """Send the user to the provider to link their account."""
+    return redirect(provider.authorization_url(request, LINK))
 
-ORCID_LINK_STATE_KEY = 'orcid_link_state'
-ORCID_LOGIN_STATE_KEY = 'orcid_login_state'
 
-
-def _check_orcid_state(request, session_key):
+def _link_callback(request, provider, build_old_row):
     """
-    Check that the state returned by ORCID matches the one stored in the
-    session when the flow was started, so that an authorization code can
-    only be used by the browser that requested it.
+    Link the account the provider sent the user back with, then return to the
+    settings page. `build_old_row(user, token)` returns the user's row in the
+    provider's old table, filled in but not saved.
     """
-    expected_state = request.session.pop(session_key, None)
-    returned_state = request.GET.get('state')
-    if not expected_state or not returned_state:
-        return False
-    return constant_time_compare(expected_state, returned_state)
+    try:
+        token = provider.exchange_code(request, LINK)
+    except ProviderError as e:
+        messages.error(request, str(e))
+        return redirect(provider.settings_url_name)
+
+    external_id, _ = provider.fetch_identity(token)
+    if held_by_another_user(request.user, provider.name, external_id):
+        messages.error(request, provider.already_linked_message)
+        return redirect(provider.settings_url_name)
+
+    old_row = build_old_row(request.user, token)
+    # Validate before saving, so that a malformed iD saves nothing.
+    old_row.full_clean()
+    try:
+        with transaction.atomic():
+            old_row.save()
+            sync_user(request.user, provider.name)
+    except IntegrityError:
+        # Caught outside the atomic block, so both saves are rolled back.
+        if not held_by_another_user(request.user, provider.name, external_id):
+            raise
+        messages.error(request, provider.already_linked_message)
+    except LinkedAccountError as e:
+        # For example an empty iD: the old row is rolled back too.
+        logger.error('%s account save failed: %s', provider.display_name, str(e), exc_info=True)
+        messages.error(request, provider.save_failed_message)
+
+    return redirect(provider.settings_url_name)
+
+
+def _unlink(request, provider):
+    """Unlink the user's account; the caller shows the settings page."""
+    with transaction.atomic():
+        deleted, _ = PROVIDERS[provider.name].old_model.objects.filter(user=request.user).delete()
+        result = sync_user(request.user, provider.name)
+    # sync_user removes a new row left without an old one, so this is
+    # only an error if neither table had a row.
+    if not deleted and result != DELETED:
+        messages.error(request, 'Object Does Not Exist Error: tried to unlink an object which does not exist.')
+
+
+def _start_login(request, provider):
+    """Send the user to the provider to log in, if the provider allows it."""
+    if not provider.supports_login:
+        return redirect('home')
+    return redirect(provider.authorization_url(request, LOGIN))
+
+
+def _login_callback(request, provider, on_unknown_id):
+    """
+    Log in the user whose linked account the provider sent back.
+    `on_unknown_id(request, token)` handles an account linked to no user.
+    """
+    # Login is ORCID-only for now: the backend is ORCID's and doesn't check the provider.
+    if not provider.supports_login:
+        return redirect('home')
+
+    try:
+        token = provider.exchange_code(request, LOGIN)
+    except ProviderError as e:
+        messages.error(request, str(e))
+        return redirect('login')
+
+    external_id, _ = provider.fetch_identity(token)
+    account = LinkedAccount.objects.filter(
+        provider=provider.name, external_id=external_id,
+    ).select_related('user').first()
+
+    if account is None:
+        return on_unknown_id(request, token)
+
+    user = authenticate(linked_account=account)
+    if user is None:
+        return render(
+            request,
+            'user/register_done.html',
+            {'email': account.user.email, 'sso': False},
+        )
+
+    auth_login(request, user, backend='user.backends.OrcidAuthBackend')
+
+    return redirect('login')
+
+
+def _build_orcid_row(user, token):
+    """Return the user's Orcid row filled in from the token, not saved."""
+    orcid_profile = Orcid.objects.filter(user=user).first() or Orcid(user=user)
+    orcid_profile.orcid_id = token.get('orcid')
+    orcid_profile.name = token.get('name')
+    orcid_profile.access_token = token.get('access_token')
+    orcid_profile.refresh_token = token.get('refresh_token')
+    orcid_profile.token_type = token.get('token_type')
+    orcid_profile.token_scope = token.get('scope')
+    orcid_profile.token_expiration = token.get('expires_at')
+    return orcid_profile
+
+
+def _orcid_sign_up(request, token):
+    """Keep the token for the sign-up form of an iD linked to no account."""
+    request.session['orcid_token'] = token
+    return redirect('orcid_register')
 
 
 @login_required
 def edit_orcid(request):
     """
-    Send a user to orcid.org for authorization to link to their ORCID account, then redirect them to
-    views/auth_orcid to save their iD and other token information.  Also provide the option to unlink their
-    ORCID account from their account.
+    Send a user to orcid.org to link their ORCID account (auth_orcid saves it on
+    the way back), or unlink it.
     """
-
+    provider = AUTH_PROVIDERS['orcid']
     if request.method == 'POST':
         if 'request_orcid' in request.POST:
-            client_id = settings.ORCID_CLIENT_ID
-            redirect_uri = settings.ORCID_REDIRECT_URI
-            scope = list(settings.ORCID_SCOPE.split(","))
-            oauth = OAuth2Session(client_id, redirect_uri=redirect_uri, scope=scope)
-            authorization_url, state = oauth.authorization_url(settings.ORCID_AUTH_URL)
-            request.session[ORCID_LINK_STATE_KEY] = state
-
-            return redirect(authorization_url)
+            return _start_link(request, provider)
 
         if 'remove_orcid' in request.POST:
-            with transaction.atomic():
-                deleted, _ = Orcid.objects.filter(user=request.user).delete()
-                result = sync_user(request.user, LinkedAccount.Provider.ORCID)
-            # sync_user removes a new row left without an old one, so this is
-            # only an error if neither table had a row.
-            if not deleted and result != DELETED:
-                messages.error(request, 'Object Does Not Exist Error: tried to unlink an object which does not exist.')
+            _unlink(request, provider)
 
     orcid_url = request.user.get_orcid_profile_url()
     return render(request, 'user/edit_orcid.html', {'orcid_url': orcid_url})
+
 
 @login_required
 @disallow_during_maintenance
 def auth_orcid(request):
     """
-    Gets a users iD and token information from an ORCID redirect URI after their authorization. Saves the iD and other
-    token information. The access_token / refresh_token can be used to make token exchanges for additional
-    information in the users account.  Public information can be read without access to the member API at ORCID. Limited
-    access information requires an institution account with ORCID for access to the member API. The member API can also
-    be used to add new information to a users ORCID profile (ex: a PhysioNet dataset project).  See the .env file for
-    an example of how to do token exchanges.
+    Save the iD and token information ORCID sends back after the user agreed to
+    link their account. See the .env file for an example of token exchanges.
     """
-
-    client_id = settings.ORCID_CLIENT_ID
-    redirect_uri = settings.ORCID_REDIRECT_URI
-    scope = list(settings.ORCID_SCOPE.split(","))
-    oauth = OAuth2Session(client_id, redirect_uri=redirect_uri,
-                          scope=scope)
-
-    code = request.GET.get('code')
-    if not _check_orcid_state(request, ORCID_LINK_STATE_KEY) or not code:
-        messages.error(request, 'Invalid ORCID linking request. Please try linking your account again.')
-        return redirect('edit_orcid')
-
-    token_valid, token = _fetch_and_validate_token(request, code, oauth)
-
-    if token_valid:
-        orcid_id = token.get('orcid')
-        if held_by_another_user(request.user, LinkedAccount.Provider.ORCID, orcid_id):
-            messages.error(request, 'This ORCID account is already in use by another account!')
-            return redirect('edit_orcid')
-
-        orcid_profile = Orcid.objects.filter(user=request.user).first() or Orcid(user=request.user)
-
-        orcid_profile.orcid_id = orcid_id
-        orcid_profile.name = token.get('name')
-        orcid_profile.access_token = token.get('access_token')
-        orcid_profile.refresh_token = token.get('refresh_token')
-        orcid_profile.token_type = token.get('token_type')
-        orcid_profile.token_scope = token.get('scope')
-        orcid_profile.token_expiration = token.get('expires_at')
-        # Validate before saving, so that a malformed iD saves nothing.
-        orcid_profile.full_clean()
-        try:
-            with transaction.atomic():
-                orcid_profile.save()
-                sync_user(request.user, LinkedAccount.Provider.ORCID)
-        except IntegrityError:
-            # Caught outside the atomic block, so both saves are rolled back.
-            if not held_by_another_user(request.user, LinkedAccount.Provider.ORCID, orcid_id):
-                raise
-            messages.error(request, 'This ORCID account is already in use by another account!')
-        except LinkedAccountError as e:
-            # For example an empty iD: the Orcid row is rolled back too.
-            logger.error("ORCID account save failed: %s", str(e), exc_info=True)
-            messages.error(request, 'Failed to save ORCID account.')
-
-    return redirect('edit_orcid')
+    return _link_callback(request, AUTH_PROVIDERS['orcid'], _build_orcid_row)
 
 
 @disallow_during_maintenance
 def auth_orcid_login(request):
     """
-    Gets a users iD and token information from an ORCID redirect URI after their authorization. Saves the iD and other
-    token information. Logs user in if the account already exists or redirects to register form. The access_token /
-    refresh_token can be used to make token exchanges for additional information in the users account.  Public
-    information can be read without access to the member API at ORCID. Limited access information requires an
-    institution account with ORCID for access to the member API. The member API can also be used to add new
-    information to a users ORCID profile (ex: a PhysioNet dataset project).  See the .env file for an example of how to
-    do token exchanges.
+    Log in the user whose iD ORCID sends back, or send an unknown iD to the
+    sign-up form.
     """
-    if not settings.ORCID_LOGIN_ENABLED:
-        return redirect('home')
-
-    client_id = settings.ORCID_CLIENT_ID
-    redirect_uri = settings.ORCID_LOGIN_REDIRECT_URI
-    scope = list(settings.ORCID_SCOPE.split(","))
-    oauth = OAuth2Session(client_id, redirect_uri=redirect_uri, scope=scope)
-
-    code = request.GET.get('code')
-    if not _check_orcid_state(request, ORCID_LOGIN_STATE_KEY) or not code:
-        messages.error(request, 'Invalid ORCID login request. Please try logging in again.')
-        return redirect('login')
-
-    token_valid, token = _fetch_and_validate_token(request, code, oauth)
-
-    if token_valid:
-        orcid_id = token.get('orcid')
-        account = LinkedAccount.objects.filter(
-            provider=LinkedAccount.Provider.ORCID, external_id=orcid_id,
-        ).select_related('user').first()
-
-        if account is None:
-            request.session['orcid_token'] = token
-            return redirect('orcid_register')
-
-        user = authenticate(linked_account=account)
-        if user is None:
-            return render(
-                request,
-                'user/register_done.html',
-                {'email': account.user.email, 'sso': False},
-            )
-
-        auth_login(request, user, backend='user.backends.OrcidAuthBackend')
-
-    return redirect('login')
-
-
-def _fetch_and_validate_token(request, code, oauth_session):
-    """
-    Exchange code retrieved from ORCID for token and validate it
-    """
-    # Keep ORCID's reply, so an unexpected one can be logged.
-    reply = {}
-
-    def remember_reply(response):
-        reply['response'] = response
-        return response
-
-    oauth_session.register_compliance_hook('access_token_response', remember_reply)
-
-    try:
-        client_secret = settings.ORCID_CLIENT_SECRET
-        token = oauth_session.fetch_token(
-            settings.ORCID_TOKEN_URL,
-            code=code,
-            include_client_id=True,
-            client_secret=client_secret,
-            timeout=10,
-        )
-    except InvalidGrantError:
-        messages.error(
-            request,
-            'Invalid Grant Error: authorization code may be expired or invalid.',
-        )
-        return False, None
-    except (OAuth2Error, requests.RequestException) as e:
-        # For example, an error page instead of a token, or ORCID can't be reached.
-        logger.error('ORCID token request failed: %r. %s', e, _describe_orcid_reply(reply.get('response')))
-        messages.error(
-            request,
-            'ORCID did not respond as expected. Please try again in a few minutes.',
-        )
-        return False, None
-
-    try:
-        validators.validate_orcid_token(token['access_token'])
-        if settings.ORCID_LOGIN_ENABLED:
-            validators.validate_orcid_id_token(token['id_token'])
-
-        return True, token
-    except ValidationError as e:
-        logger.error(f'Validation Error: ORCID token validation failed. Error message: {e.message}')
-        messages.error(request, 'Validation Error: ORCID token validation failed.')
-
-    return False, None
+    return _login_callback(request, AUTH_PROVIDERS['orcid'], _orcid_sign_up)
 
 
 @disallow_during_maintenance
@@ -990,22 +933,9 @@ def orcid_register(request):
 @disallow_during_maintenance
 def orcid_init_login(request):
     """
-    Builds redirect url and redirects to ORCID authorization page
+    Redirect to the ORCID login page.
     """
-    if not settings.ORCID_LOGIN_ENABLED:
-        return redirect('home')
-
-    client_id = settings.ORCID_CLIENT_ID
-    redirect_uri = settings.ORCID_LOGIN_REDIRECT_URI
-    scope = settings.ORCID_SCOPE
-    auth_url = settings.ORCID_AUTH_URL
-    state = get_random_string(32)
-    request.session[ORCID_LOGIN_STATE_KEY] = state
-
-    return redirect(
-        f'{auth_url}?response_type=code&redirect_uri={redirect_uri}&client_id={client_id}&scope={scope}'
-        f'&state={state}'
-    )
+    return _start_login(request, AUTH_PROVIDERS['orcid'])
 
 
 @disallow_during_maintenance

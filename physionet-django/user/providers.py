@@ -34,6 +34,11 @@ class Provider:
     # The LinkedAccount.Provider value and its label
     name = None
     display_name = None
+    # The URL name of the settings page, and the messages the views show when
+    # the account is linked to another user or can't be saved
+    settings_url_name = None
+    already_linked_message = None
+    save_failed_message = None
 
     def is_configured(self):
         """Return whether the site has the settings this provider needs."""
@@ -75,6 +80,9 @@ class OrcidProvider(Provider):
     """
     name = LinkedAccount.Provider.ORCID.value
     display_name = LinkedAccount.Provider.ORCID.label
+    settings_url_name = 'edit_orcid'
+    already_linked_message = 'This ORCID account is already in use by another account!'
+    save_failed_message = 'Failed to save ORCID account.'
 
     # The session key for the state, the redirect URI setting and the message
     # for a refused request, for each purpose.

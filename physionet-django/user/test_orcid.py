@@ -31,6 +31,7 @@ from oauthlib.oauth2.rfc6749.errors import InvalidGrantError
 from physionet.urls import urlpatterns as root_urlpatterns
 from user import forms, views
 from user.models import LinkedAccount, Orcid
+from user.providers import LINK, LOGIN, OrcidProvider, ProviderError
 from user.test_linked_accounts import assert_linked_account_matches, make_linked_orcid
 
 User = get_user_model()
@@ -97,7 +98,7 @@ def create_other_user_linked_account(username, orcid_id):
     )
 
 
-@override_settings(**ORCID_SETTINGS)
+@override_settings(ORCID_LOGIN_ENABLED=False, **ORCID_SETTINGS)
 class OrcidLinkStateTests(TestCase):
     """The ORCID link callback only accepts a code with the state it issued."""
 
@@ -116,9 +117,9 @@ class OrcidLinkStateTests(TestCase):
 
     def test_start_link_stores_state(self):
         state = self.start_link()
-        self.assertEqual(self.client.session[views.ORCID_LINK_STATE_KEY], state)
+        self.assertEqual(self.client.session[OrcidProvider.STATE_KEYS[LINK]], state)
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_callback_without_session_state_is_rejected(self, mock_fetch):
         response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': 'anything'})
 
@@ -126,7 +127,7 @@ class OrcidLinkStateTests(TestCase):
         mock_fetch.assert_not_called()
         self.assertFalse(Orcid.objects.filter(user=self.user).exists())
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_callback_with_wrong_state_is_rejected(self, mock_fetch):
         self.start_link()
         response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': 'wrong'})
@@ -137,7 +138,7 @@ class OrcidLinkStateTests(TestCase):
         messages = [str(m) for m in get_messages(response.wsgi_request)]
         self.assertTrue(any('Invalid ORCID linking request' in m for m in messages))
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_callback_without_state_is_rejected(self, mock_fetch):
         self.start_link()
         response = self.client.get(reverse('auth_orcid'), {'code': 'abc123'})
@@ -145,7 +146,7 @@ class OrcidLinkStateTests(TestCase):
         self.assertRedirects(response, reverse('edit_orcid'), fetch_redirect_response=False)
         mock_fetch.assert_not_called()
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_callback_without_code_is_rejected(self, mock_fetch):
         state = self.start_link()
         response = self.client.get(reverse('auth_orcid'), {'state': state})
@@ -153,20 +154,20 @@ class OrcidLinkStateTests(TestCase):
         self.assertRedirects(response, reverse('edit_orcid'), fetch_redirect_response=False)
         mock_fetch.assert_not_called()
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_callback_with_matching_state_links_account(self, mock_fetch):
-        mock_fetch.return_value = (True, dict(ORCID_TOKEN))
+        mock_fetch.return_value = dict(ORCID_TOKEN)
         state = self.start_link()
         response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
 
         self.assertRedirects(response, reverse('edit_orcid'), fetch_redirect_response=False)
         mock_fetch.assert_called_once()
         self.assertEqual(Orcid.objects.get(user=self.user).orcid_id, ORCID_TOKEN['orcid'])
-        self.assertNotIn(views.ORCID_LINK_STATE_KEY, self.client.session)
+        self.assertNotIn(OrcidProvider.STATE_KEYS[LINK], self.client.session)
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_state_cannot_be_reused(self, mock_fetch):
-        mock_fetch.return_value = (True, dict(ORCID_TOKEN))
+        mock_fetch.return_value = dict(ORCID_TOKEN)
         state = self.start_link()
         self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
         self.client.get(reverse('auth_orcid'), {'code': 'def456', 'state': state})
@@ -200,13 +201,13 @@ class OrcidLoginStateTests(TestCase):
         self.assertEqual(response.status_code, 302)
         state = parse_qs(urlparse(response.url).query)['state'][0]
         self.assertTrue(state)
-        self.assertEqual(request.session[views.ORCID_LOGIN_STATE_KEY], state)
+        self.assertEqual(request.session[OrcidProvider.STATE_KEYS[LOGIN]], state)
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_login_callback_with_wrong_state_is_rejected(self, mock_fetch):
         request = self.make_request(
             '/authorcid_login/', {'code': 'abc123', 'state': 'wrong'},
-            session={views.ORCID_LOGIN_STATE_KEY: 'expected'},
+            session={OrcidProvider.STATE_KEYS[LOGIN]: 'expected'},
         )
         response = views.auth_orcid_login(request)
 
@@ -214,24 +215,24 @@ class OrcidLoginStateTests(TestCase):
         self.assertEqual(response.url, reverse('login'))
         mock_fetch.assert_not_called()
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_login_callback_without_session_state_is_rejected(self, mock_fetch):
         request = self.make_request('/authorcid_login/', {'code': 'abc123', 'state': 'anything'})
         views.auth_orcid_login(request)
 
         mock_fetch.assert_not_called()
 
-    @patch('user.views._fetch_and_validate_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_login_callback_with_matching_state_exchanges_code(self, mock_fetch):
-        mock_fetch.return_value = (False, None)
+        mock_fetch.side_effect = InvalidGrantError()
         request = self.make_request(
             '/authorcid_login/', {'code': 'abc123', 'state': 'expected'},
-            session={views.ORCID_LOGIN_STATE_KEY: 'expected'},
+            session={OrcidProvider.STATE_KEYS[LOGIN]: 'expected'},
         )
         views.auth_orcid_login(request)
 
         mock_fetch.assert_called_once()
-        self.assertNotIn(views.ORCID_LOGIN_STATE_KEY, request.session)
+        self.assertNotIn(OrcidProvider.STATE_KEYS[LOGIN], request.session)
 
 
 @override_settings(ORCID_LOGIN_ENABLED=False, ORCID_DOMAIN='https://sandbox.orcid.org', **ORCID_SETTINGS)
@@ -257,7 +258,7 @@ class OrcidLinkTests(TestCase):
         so the view's own token validation still runs.
         """
         state = self.start_link()
-        with patch('user.views.OAuth2Session.fetch_token', return_value=dict(token)) as mock_fetch_token:
+        with patch('user.providers.OAuth2Session.fetch_token', return_value=dict(token)) as mock_fetch_token:
             response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
         mock_fetch_token.assert_called_once()
         return response
@@ -347,7 +348,7 @@ class OrcidLinkTests(TestCase):
         self.assertContains(response, 'name="request_orcid"')
         self.assertNotContains(response, 'name="remove_orcid"')
 
-    @patch('user.views.OAuth2Session.fetch_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_callback_requires_login(self, mock_fetch_token):
         self.client.logout()
         orcid_count = Orcid.objects.count()
@@ -472,8 +473,9 @@ class OrcidLinkTests(TestCase):
     def test_link_empty_id_saves_nothing(self):
         # An empty iD passes full_clean() (the field may be blank) but can't be
         # copied to LinkedAccount, so neither row is saved.
-        with self.assertLogs('user.views', 'ERROR'):
+        with self.assertLogs('user.views', 'ERROR') as logs:
             response = self.link(dict(ORCID_TOKEN, orcid=''))
+        self.assertIn('ORCID account save failed', logs.output[0])
 
         self.assertRedirects(response, reverse('edit_orcid'), fetch_redirect_response=False)
         messages = [str(m) for m in get_messages(response.wsgi_request)]
@@ -558,7 +560,7 @@ class OrcidLinkTests(TestCase):
 
     def test_expired_code_links_nothing(self):
         state = self.start_link()
-        with patch('user.views.OAuth2Session.fetch_token', side_effect=InvalidGrantError()) as mock_fetch_token:
+        with patch('user.providers.OAuth2Session.fetch_token', side_effect=InvalidGrantError()) as mock_fetch_token:
             response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
 
         mock_fetch_token.assert_called_once()
@@ -576,7 +578,7 @@ class OrcidLinkTests(TestCase):
     def test_error_page_from_orcid_links_nothing(self):
         """ORCID (or a proxy) sends an error page instead of a token: no 500, and the reply is logged."""
         state = self.start_link()
-        with requests_mock.Mocker() as mocker, self.assertLogs('user.views', 'ERROR') as logs:
+        with requests_mock.Mocker() as mocker, self.assertLogs('user.providers', 'ERROR') as logs:
             mocker.post(settings.ORCID_TOKEN_URL, status_code=502, text='<html>Bad Gateway</html>',
                         headers={'Content-Type': 'text/html'})
             response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
@@ -588,7 +590,7 @@ class OrcidLinkTests(TestCase):
 
     def test_reply_that_may_hold_a_token_is_not_logged(self):
         state = self.start_link()
-        with requests_mock.Mocker() as mocker, self.assertLogs('user.views', 'ERROR') as logs:
+        with requests_mock.Mocker() as mocker, self.assertLogs('user.providers', 'ERROR') as logs:
             mocker.post(settings.ORCID_TOKEN_URL, json={'refresh_token': 'secret-refresh-token'})
             self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
 
@@ -596,7 +598,7 @@ class OrcidLinkTests(TestCase):
 
     def test_reply_that_may_hold_a_token_in_another_case_is_not_logged(self):
         state = self.start_link()
-        with requests_mock.Mocker() as mocker, self.assertLogs('user.views', 'ERROR') as logs:
+        with requests_mock.Mocker() as mocker, self.assertLogs('user.providers', 'ERROR') as logs:
             mocker.post(settings.ORCID_TOKEN_URL, status_code=500, text='Access_TOKEN=secret-value')
             self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
 
@@ -605,8 +607,8 @@ class OrcidLinkTests(TestCase):
 
     def test_token_request_has_a_timeout(self):
         state = self.start_link()
-        with patch('user.views.OAuth2Session.fetch_token', side_effect=requests.Timeout()) as mock_fetch_token:
-            with self.assertLogs('user.views', 'ERROR'):
+        with patch('user.providers.OAuth2Session.fetch_token', side_effect=requests.Timeout()) as mock_fetch_token:
+            with self.assertLogs('user.providers', 'ERROR'):
                 response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
 
         self.assertEqual(mock_fetch_token.call_args.kwargs['timeout'], 10)
@@ -614,21 +616,32 @@ class OrcidLinkTests(TestCase):
 
     def test_orcid_unreachable_links_nothing(self):
         state = self.start_link()
-        with patch('user.views.OAuth2Session.fetch_token', side_effect=requests.ConnectionError()):
-            with self.assertLogs('user.views', 'ERROR') as logs:
+        with patch('user.providers.OAuth2Session.fetch_token', side_effect=requests.ConnectionError()):
+            with self.assertLogs('user.providers', 'ERROR') as logs:
                 response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
 
         self.assert_retry_message(response)
         self.assertIn('No reply from ORCID', logs.output[0])
 
     def test_malformed_access_token_links_nothing(self):
-        with self.assertLogs('user.views', 'ERROR'):
+        with self.assertLogs('user.providers', 'ERROR'):
             response = self.link(dict(ORCID_TOKEN, access_token='not-a-token'))
 
         self.assertRedirects(response, reverse('edit_orcid'), fetch_redirect_response=False)
         messages = [str(m) for m in get_messages(response.wsgi_request)]
         self.assertEqual(messages, ['Validation Error: ORCID token validation failed.'])
         self.assertFalse(Orcid.objects.filter(user=self.user).exists())
+
+    def test_provider_error_in_link_callback_shows_its_message(self):
+        state = self.start_link()
+        with patch('user.providers.OrcidProvider.exchange_code', side_effect=ProviderError('made-up message')):
+            response = self.client.get(reverse('auth_orcid'), {'code': 'abc123', 'state': state})
+
+        self.assertRedirects(response, reverse('edit_orcid'), fetch_redirect_response=False)
+        messages = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertEqual(messages, ['made-up message'])
+        self.assertFalse(Orcid.objects.filter(user=self.user).exists())
+        self.assertFalse(LinkedAccount.objects.filter(user=self.user).exists())
 
     def test_unlink_deletes_the_row(self):
         make_linked_orcid(self.user, orcid_id=OTHER_ORCID_ID)
@@ -690,7 +703,7 @@ class OrcidLoginTests(TestCase):
         """
         client = client or self.client
         state = self.start_login(client)
-        with patch('user.views.OAuth2Session.fetch_token', return_value=dict(token)) as mock_fetch_token:
+        with patch('user.providers.OAuth2Session.fetch_token', return_value=dict(token)) as mock_fetch_token:
             with patch('user.validators.validate_orcid_id_token') as mock_validate_id_token:
                 response = client.get(reverse('auth_orcid_login'), {'code': 'abc123', 'state': state})
         mock_fetch_token.assert_called_once()
@@ -731,7 +744,18 @@ class OrcidLoginTests(TestCase):
         self.assertEqual(query['client_id'], [ORCID_SETTINGS['ORCID_CLIENT_ID']])
         self.assertEqual(query['redirect_uri'], [ORCID_SETTINGS['ORCID_LOGIN_REDIRECT_URI']])
         self.assertEqual(query['scope'], [ORCID_SETTINGS['ORCID_SCOPE']])
-        self.assertEqual(query['state'], [self.client.session[views.ORCID_LOGIN_STATE_KEY]])
+        self.assertEqual(query['state'], [self.client.session[OrcidProvider.STATE_KEYS[LOGIN]]])
+
+    # Two scopes: ORCID expects them joined by a space.
+    @override_settings(ORCID_SCOPE='/read-limited,/activities/update')
+    def test_init_login_sends_two_scopes(self):
+        response = self.client.get(reverse('orcid_init_login'))
+
+        self.assertEqual(response.status_code, 302)
+        query = parse_qs(urlparse(response.url).query)
+        self.assertEqual(query['redirect_uri'], [ORCID_SETTINGS['ORCID_LOGIN_REDIRECT_URI']])
+        self.assertEqual(query['scope'], ['/read-limited /activities/update'])
+        self.assertEqual(query['state'], [self.client.session[OrcidProvider.STATE_KEYS[LOGIN]]])
 
     def test_known_id_logs_the_user_in(self):
         user = self.create_linked_user(is_active=True)
@@ -801,11 +825,11 @@ class OrcidLoginTests(TestCase):
     def test_invalid_id_token_does_not_log_in(self):
         self.create_linked_user(is_active=True)
         state = self.start_login()
-        with patch('user.views.OAuth2Session.fetch_token', return_value=dict(LOGIN_TOKEN)):
+        with patch('user.providers.OAuth2Session.fetch_token', return_value=dict(LOGIN_TOKEN)):
             with patch(
                 'user.validators.validate_orcid_id_token', side_effect=ValidationError('bad signature'),
             ) as mock_validate_id_token:
-                with self.assertLogs('user.views', 'ERROR'):
+                with self.assertLogs('user.providers', 'ERROR'):
                     response = self.client.get(reverse('auth_orcid_login'), {'code': 'abc123', 'state': state})
 
         mock_validate_id_token.assert_called_once_with(LOGIN_TOKEN['id_token'])
@@ -815,10 +839,21 @@ class OrcidLoginTests(TestCase):
         self.assertNotIn(SESSION_KEY, self.client.session)
         self.assertNotIn('orcid_token', self.client.session)
 
+    def test_provider_error_in_login_callback_shows_its_message(self):
+        self.create_linked_user(is_active=True)
+        state = self.start_login()
+        with patch('user.providers.OrcidProvider.exchange_code', side_effect=ProviderError('made-up message')):
+            response = self.client.get(reverse('auth_orcid_login'), {'code': 'abc123', 'state': state})
+
+        self.assertRedirects(response, reverse('login'), fetch_redirect_response=False)
+        messages = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertEqual(messages, ['made-up message'])
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
     def test_error_page_from_orcid_does_not_log_in(self):
         self.create_linked_user(is_active=True)
         state = self.start_login()
-        with requests_mock.Mocker() as mocker, self.assertLogs('user.views', 'ERROR'):
+        with requests_mock.Mocker() as mocker, self.assertLogs('user.providers', 'ERROR'):
             mocker.post(settings.ORCID_TOKEN_URL, status_code=503, text='Service Unavailable')
             response = self.client.get(reverse('auth_orcid_login'), {'code': 'abc123', 'state': state})
 
@@ -1112,7 +1147,7 @@ class OrcidLoginTests(TestCase):
         self.assertEqual(messages, ['The account is active.'])
 
     @override_settings(ORCID_LOGIN_ENABLED=False)
-    @patch('user.views.OAuth2Session.fetch_token')
+    @patch('user.providers.OAuth2Session.fetch_token')
     def test_login_views_redirect_home_when_disabled(self, mock_fetch_token):
         # The routes are still in this class's URL configuration, so each view's own
         # check of ORCID_LOGIN_ENABLED is what refuses the request.
@@ -1129,7 +1164,7 @@ class OrcidLoginTests(TestCase):
                 response = self.client.get(url)
                 self.assertRedirects(response, reverse('home'), fetch_redirect_response=False)
 
-        self.assertNotIn(views.ORCID_LOGIN_STATE_KEY, self.client.session)
+        self.assertNotIn(OrcidProvider.STATE_KEYS[LOGIN], self.client.session)
         mock_fetch_token.assert_not_called()
         user.refresh_from_db()
         self.assertFalse(user.is_active)
