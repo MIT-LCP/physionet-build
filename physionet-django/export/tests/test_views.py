@@ -1,5 +1,8 @@
+from html import unescape
+
 from django.core.cache import cache
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from django.utils.html import strip_tags
 from django.urls import reverse
 from rest_framework.test import APIClient
 from rest_framework import status
@@ -330,3 +333,108 @@ class TestAPIFieldSerialization(TestCase):
 
         for field in expected_existing_fields:
             self.assertIn(field, data, f"Field '{field}' missing from response")
+
+
+class TestCitationFields(TestCase):
+    """The list and search endpoints include the citations shown on the project page."""
+
+    def setUp(self):
+        from datetime import datetime
+        from django.utils import timezone as tz
+        from project.models import License
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.client = APIClient()
+        self.license, _ = License.objects.get_or_create(
+            slug='test-citation-license', defaults={'name': 'Test Citation License', 'version': '1.0'})
+        self.resource_type = ProjectType.objects.get_or_create(
+            id=0, defaults={'name': 'Database', 'description': 'Test database type'})[0]
+        self.publish_datetime = tz.make_aware(datetime(2024, 1, 1))
+        self.project = self.create_project('test-citation-project')
+
+    def create_project(self, slug, authors=(('Alice', 'Smith'), ('Bob', 'Jones'))):
+        from project.models import PublishedAuthor, PublishedPublication
+
+        project = PublishedProject.objects.create(
+            slug=slug, submission_slug=slug, version='1.0.0', title=f'Citation test {slug}',
+            abstract='Abstract', short_description='Short', access_policy=AccessPolicy.OPEN,
+            resource_type=self.resource_type,
+            core_project=CoreProject.objects.create(), license=self.license,
+            publish_datetime=self.publish_datetime, doi=f'10.13026/{slug}')
+        # Created in reverse display order, to check the citation follows display_order
+        for order, (first, last) in reversed(list(enumerate(authors, start=1))):
+            user = User.objects.create(username=f'{slug}-{order}', email=f'{slug}-{order}@example.com')
+            PublishedAuthor.objects.create(project=project, user=user, display_order=order,
+                                           first_names=first, last_name=last)
+        PublishedPublication.objects.create(project=project, citation=f'Original paper for {slug}.',
+                                            url='https://doi.org/10.1000/example')
+        return project
+
+    def get_listed(self, slug):
+        response = self.client.get(reverse('published_project_list'))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return next(p for p in response.json() if p['slug'] == slug)
+
+    def plain_citation(self):
+        return unescape(strip_tags(self.project.citation_text('APA')))
+
+    def test_list_includes_citation_and_publication(self):
+        listed = self.get_listed('test-citation-project')
+
+        # The page citation is HTML; the API returns it as plain text, like the other two citations.
+        self.assertIn('<i>', self.project.citation_text('APA'))
+        self.assertEqual(listed['citation'], self.plain_citation())
+        self.assertNotIn('<', listed['citation'])
+        self.assertNotIn('&amp;', listed['citation'])
+        self.assertLess(listed['citation'].index('Smith'), listed['citation'].index('Jones'))
+        self.assertIn('10.13026/test-citation-project', listed['citation'])
+        self.assertEqual(listed['publication'], {'citation': 'Original paper for test-citation-project.',
+                                                 'url': 'https://doi.org/10.1000/example'})
+
+    def test_search_includes_citation_and_publication(self):
+        response = self.client.get(reverse('published_project_search'), {'search_term': 'citation'})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        listed = next(p for p in response.json() if p['slug'] == 'test-citation-project')
+
+        self.assertEqual(listed['citation'], self.plain_citation())
+        self.assertIsNotNone(listed['publication'])
+
+    def test_no_publication(self):
+        self.project.publications.all().delete()
+
+        self.assertIsNone(self.get_listed('test-citation-project')['publication'])
+
+    def test_no_authors(self):
+        self.project.authors.all().delete()
+
+        self.assertIsNone(self.get_listed('test-citation-project')['citation'])
+
+    @override_settings(PLATFORM_WIDE_CITATION={'APA': 'Platform citation.', 'BibTeX': None})
+    def test_citations_hidden_when_the_page_hides_them(self):
+        PublishedProject.objects.filter(pk=self.project.pk).update(display_publications=False)
+        listed = self.get_listed('test-citation-project')
+
+        self.assertIsNone(listed['citation'])
+        self.assertIsNone(listed['publication'])
+        self.assertIsNone(listed['platform_citation'])
+
+    @override_settings(PLATFORM_WIDE_CITATION={'APA': 'Platform citation.', 'BibTeX': None})
+    def test_platform_citation_on_each_project(self):
+        self.assertEqual(self.get_listed('test-citation-project')['platform_citation'], 'Platform citation.')
+
+    @override_settings(PLATFORM_WIDE_CITATION={'APA': None, 'BibTeX': None})
+    def test_platform_citation_is_null_when_not_configured(self):
+        self.assertIsNone(self.get_listed('test-citation-project')['platform_citation'])
+
+    def test_list_queries_do_not_grow_with_projects(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as before:
+            self.client.get(reverse('published_project_list'))
+        self.create_project('test-citation-project-2', authors=(('Carol', 'Lee'), ('Dan', 'Wu'), ('Eve', 'Kim')))
+        with CaptureQueriesContext(connection) as after:
+            self.client.get(reverse('published_project_list'))
+
+        self.assertEqual(len(after), len(before))

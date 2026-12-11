@@ -118,6 +118,11 @@ Each item has the [project fields](#project-endpoints) plus:
 | `version_doi` | string or null | DOI of this version |
 | `is_latest_version` | boolean | Whether this is the latest version |
 | `publish_date` | string (date) | Publication date, `YYYY-MM-DD` |
+| `citation` | string or null | Citation for the project, in APA style, as plain text ("When using this resource, please cite" on the project page) |
+| `publication` | object or null | Original publication, `{"citation": "...", "url": "..."}` ("Additionally, please cite the original publication") |
+| `platform_citation` | string or null | Standard citation for the platform, in APA style, as plain text ("Please include the standard citation for PhysioNet"). The same for every project, and `null` when the site doesn't set one. |
+
+The three citation fields are `null` when the project page doesn't show citations, or when there is nothing to show (for example a project without a publication).
 
 Example:
 
@@ -145,7 +150,10 @@ curl https://physionet.org/api/v1/projects/published/
     "resource_type": "Database",
     "access_policy": "Open",
     "topics": ["sleep", "eeg", "ecg", "multiparameter", "respiration", "apnea"],
-    "source_url": "https://physionet.org/content/slpdb/1.0.0/"
+    "source_url": "https://physionet.org/content/slpdb/1.0.0/",
+    "citation": "...",
+    "publication": {"citation": "...", "url": "..."},
+    "platform_citation": "..."
   }
 ]
 ```
