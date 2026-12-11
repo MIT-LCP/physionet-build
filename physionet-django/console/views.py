@@ -5753,6 +5753,8 @@ def dataset_report_stats(request):
         'csv_query': urlencode({**query, 'export': 'csv'}),
         'shared_csv_query': urlencode({**query, 'export': 'csv-shared'}),
         'open_access': open_access,
+        # The overview has every total, so it shows whether anything happened in the dates.
+        'has_activity': any(row['count'] for row in sections[0]['rows']),
     })
 
 

@@ -35,7 +35,7 @@
         </div>
       </form>
       <p class="small text-muted mb-2">Leave the dates empty to cover the dataset from its first release to today.</p>
-      {% if sections %}
+      {% if has_activity %}
       <a href="?{{ csv_query }}" class="btn btn-md btn-success">Download CSV</a>
       <a href="?{{ shared_csv_query }}" class="btn btn-md btn-outline-success">Download CSV for sharing</a>
       <p class="small text-muted mt-2 mb-0">The CSV for sharing hides counts from 1 to 4, so small groups of people can't be identified.</p>
@@ -43,7 +43,9 @@
     </div>
   </div>
 
-  {% if sections %}
+  {% if sections and not has_activity %}
+  <p class="alert alert-secondary">No access grants, site visits or AWS downloads were recorded for this dataset in the selected dates.</p>
+  {% elif sections %}
   {% if open_access %}<p class="alert alert-info">This dataset is open access, so no access grants are recorded. Only site visits and AWS downloads are shown.</p>{% endif %}
   {% include 'console/metrics_profile_sections.html' with sections=sections|slice:":1" %}
   {% if report %}{% include 'console/metrics_trend.html' %}{% endif %}

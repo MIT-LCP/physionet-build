@@ -100,6 +100,18 @@ class TestDatasetReport(MetricsTestCase):
         exported = self.client.get(url, {**self.params, 'export': 'csv'}).content.decode()
         self.assertNotIn('granted access', exported)
 
+    def test_dates_without_activity_show_a_message_instead_of_empty_sections(self):
+        self.client.force_login(self.admin)
+        url = reverse('dataset_report_stats')
+        page = self.client.get(url, {**self.params, 'start_date': '2021-01-01', 'end_date': '2021-12-31'})
+        self.assertFalse(page.context['has_activity'])
+        self.assertContains(page, 'No access grants, site visits or AWS downloads were recorded')
+        self.assertNotContains(page, 'data-metrics-chart=')
+        self.assertNotContains(page, 'Download CSV for sharing')
+        active = self.client.get(url, self.params)
+        self.assertTrue(active.context['has_activity'])
+        self.assertNotContains(active, 'No access grants, site visits or AWS downloads were recorded')
+
     def test_form_without_a_dataset_shows_only_the_form_and_bad_dates_are_rejected(self):
         self.client.force_login(self.admin)
         url = reverse('dataset_report_stats')
