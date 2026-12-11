@@ -1,0 +1,58 @@
+{% extends "console/base_console.html" %}
+{% load static %}
+
+{% block title %}{{ report_title }}{% endblock %}
+
+{% block content %}
+<div class="metrics-headings"{% if start_date %} data-metrics-start="{{ start_date|date:'Y-m-d' }}" data-metrics-end="{{ end_date|date:'Y-m-d' }}"{% endif %}>
+<div class="card mb-3">
+  <div class="card-header"><h1 class="h5 mb-0 d-inline">Who was granted access to a dataset, and how did they use it?</h1>{% include 'console/metrics_help.html' with title="Who was granted access to a dataset, and how did they use it?" description=report_description %}</div>
+  <noscript><div class="card-body"><p class="mb-0">{{ report_description }}</p></div></noscript>
+</div>
+
+<section id="dataset-report" aria-labelledby="dataset-report-heading">
+  <div class="card mb-3">
+    <div class="card-header"><h2 class="h5 mb-0" id="dataset-report-heading">Dataset and period</h2></div>
+    <div class="card-body">
+      <form method="get" class="mb-2">
+        {{ form.non_field_errors }}
+        <div class="form-row align-items-end">
+          <div class="form-group col-md-6">
+            <label for="{{ form.dataset.id_for_label }}">Dataset</label>
+            {{ form.dataset }}{{ form.dataset.errors }}
+          </div>
+          <div class="form-group col-md-2">
+            <label for="{{ form.start_date.id_for_label }}">Start date</label>
+            {{ form.start_date }}{{ form.start_date.errors }}
+          </div>
+          <div class="form-group col-md-2">
+            <label for="{{ form.end_date.id_for_label }}">End date</label>
+            {{ form.end_date }}{{ form.end_date.errors }}
+          </div>
+          <div class="form-group col-md-2">
+            <button type="submit" class="btn btn-primary">Show report</button>
+          </div>
+        </div>
+      </form>
+      <p class="small text-muted mb-2">Leave the dates empty to cover the dataset from its first release to today.</p>
+      {% if has_activity %}
+      <a href="?{{ csv_query }}" class="btn btn-md btn-success">Download CSV</a>
+      <a href="?{{ shared_csv_query }}" class="btn btn-md btn-outline-success">Download CSV for sharing</a>
+      <p class="small text-muted mt-2 mb-0">The CSV for sharing hides counts from 1 to 4, so small groups of people can't be identified.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if sections and not has_activity %}
+  <p class="alert alert-secondary">No access grants, site visits or AWS downloads were recorded for this dataset in the selected dates.</p>
+  {% elif sections %}
+  {% if open_access %}<p class="alert alert-info">This dataset is open access, so no access grants are recorded. Only site visits and AWS downloads are shown.</p>{% endif %}
+  {% include 'console/metrics_profile_sections.html' with sections=sections|slice:":1" %}
+  {% if report %}{% include 'console/metrics_trend.html' %}{% endif %}
+  {% include 'console/metrics_profile_sections.html' with sections=sections|slice:"1:" %}
+  {% endif %}
+</section>
+</div>
+{% endblock %}
+
+{% block local_js_bottom %}<script src="{% static 'custom/js/enable-popover.js' %}?v=3" defer></script><script src="{% static 'console/js/metrics-trend.js' %}" defer></script><script src="{% static 'console/js/metrics-chart-export.js' %}" defer></script>{% endblock %}

@@ -220,6 +220,7 @@ CONSOLE_NAV_MENU = NavMenu([
         NavLink(_('Access requests'), 'access_request_stats'),
         NavLink(_('Users'), 'user_stats'),
         NavLink(_('AWS downloads'), 'download_stats'),
+        NavLink(_('Dataset report'), 'dataset_report_stats'),
         NavLink(_('Export data'), 'downloads'),
     ]),
 
