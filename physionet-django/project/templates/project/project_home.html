@@ -254,6 +254,7 @@
                 {% endif %}
               {% endif %}
               <a href="{% url 'published_submission_history' project.slug project.version %}" class="primary-button primary-button--small primary-button--quiet">Submission history</a>
+              <a href="{% url 'published_project_usage' project.slug %}" class="primary-button primary-button--small primary-button--quiet">Usage</a>
             </div>
           </li>
         {% endfor %}
