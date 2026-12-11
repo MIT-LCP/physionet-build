@@ -72,6 +72,7 @@
           <th scope="col">{{ section.count_header|default:'Count' }}</th>
           {% if section.show_percentage != False %}<th scope="col">{{ section.percentage_header|default:'Percentage (%)' }}</th>{% endif %}
           {% if section.has_coverage %}<th scope="col">With information (%)</th>{% endif %}
+          {% if section.extra_header %}<th scope="col">{{ section.extra_header }}</th>{% endif %}
         </tr></thead>
         <tbody>
           {% for row in section.rows %}
@@ -80,6 +81,7 @@
               <small class="d-block">{{ row.percentage|floatformat:2 }}% of all viewers</small>{% endif %}</td>
             {% if section.show_percentage != False %}<td>{% if row.percentage is not None %}{{ row.percentage|floatformat:2 }}{% else %}—{% endif %}</td>{% endif %}
             {% if section.has_coverage %}<td>{% if row.available_percentage is not None %}{{ row.available_percentage|floatformat:2 }}{% else %}—{% endif %}</td>{% endif %}
+            {% if section.extra_header %}<td>{% if row.extra is not None %}{{ row.extra }}{% else %}—{% endif %}</td>{% endif %}
           </tr>
           {% empty %}
           <tr><td colspan="{{ section.column_count|default:3 }}">{% if section.has_coverage %}No recognized values available for this field.{% else %}No data available for the selected dates.{% endif %}</td></tr>

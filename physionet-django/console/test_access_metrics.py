@@ -413,10 +413,35 @@ class TestAccessMetrics(MetricsTestCase):
         self.create_request(self.viewer, requested=timezone.make_aware(datetime(2019, 1, 1)),
                             decided=timezone.make_aware(datetime(2019, 12, 1)))
         section = self.section('decision_time')
-        self.assertEqual(section['rows'], [{'label': f'{self.dataset.slug} (2)', 'count': 6.0, 'percentage': None}])
-        self.assertEqual(section['table_note'],
-                         'Overall: median 6.0 days and 90th percentile 9.2 days, across 2 decisions.')
+        # Two decisions are fewer than the minimum for a dataset row, so they only count in "All datasets".
+        self.assertEqual(section['rows'], [{'label': 'All datasets', 'count': 2, 'percentage': None, 'extra': 6.0,
+                                            'is_total': True}])
+        self.assertTrue(section['table_note'].startswith(
+            'Overall: median 6.0 days and 90th percentile 9.2 days, across 2 decisions.'))
         self.assertIsNone(self.section('decision_time', date(2021, 1, 1), date(2021, 12, 31))['table_note'])
+
+    def test_decision_times_list_datasets_with_enough_decisions_and_have_their_own_csv_columns(self):
+        for day in range(1, 6):
+            self.create_request(self.viewer, requested=timezone.make_aware(datetime(2020, 6, 1)),
+                                decided=timezone.make_aware(datetime(2020, 6, 1 + day)))
+        rows = self.section('decision_time')['rows']
+        self.assertEqual([(row['label'], row['count'], row['extra']) for row in rows],
+                         [('All datasets', 5, 3.0), (self.dataset.slug, 5, 3.0)])
+        self.client.force_login(self.admin)
+        url = reverse('access_request_stats')
+        params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
+        page = self.client.get(url, params)
+        chart = next(s for s in page.context['sections'] if s['key'] == 'decision_time')['period_chart']
+        self.assertEqual(chart['labels'], [self.dataset.slug])
+        self.assertEqual(chart['series'][0]['values'], [3.0])
+        self.assertFalse(chart['integer'])
+        exported = list(csv.DictReader(StringIO(self.client.get(url, {**params, 'export': 'csv'}).content.decode())))
+        decision = next(row for row in exported if row['Metric'] == self.dataset.slug
+                        and row['Section'] == 'How long does a decision take?')
+        self.assertEqual(decision['Count'], '5')
+        self.assertEqual(decision['Median days to decision'], '3.0')
+        other = next(row for row in exported if row['Section'] == 'What happens to access requests?')
+        self.assertEqual(other['Median days to decision'], '')
 
     def test_requested_datasets_combine_versions(self):
         self.create_request(self.viewer)

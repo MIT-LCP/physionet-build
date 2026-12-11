@@ -5624,6 +5624,12 @@ def access_request_stats(request):
             _period_bar_chart(section, start, end, limit=limit, other_label=other_label, prefix='access')
         if key in ('outcomes', 'decision_time', 'requested_datasets'):
             section['collapse_table'] = True
+        if key == 'decision_time':
+            # The chart shows median days per dataset, which are rarely whole numbers.
+            datasets = [row for row in section['rows'] if not row.get('is_total')]
+            section['period_chart'].update({'integer': False, 'labels': [row['label'] for row in datasets]})
+            section['period_chart']['series'][0].update(
+                {'name': 'Median days to decision', 'values': [row['extra'] for row in datasets]})
         if key == 'requested_datasets' and len(section['rows']) > 10:
             section['rows'] = section['rows'][:10]
             section['table_note'] = 'Top 10 datasets; the CSV includes every dataset.'
