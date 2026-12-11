@@ -44,9 +44,9 @@
   </div>
 
   {% if sections %}
-  {% if open_access %}<p class="alert alert-info">This dataset is open access, so no access grants are recorded. Site visits and AWS downloads are still shown.</p>{% endif %}
+  {% if open_access %}<p class="alert alert-info">This dataset is open access, so no access grants are recorded. Only site visits and AWS downloads are shown.</p>{% endif %}
   {% include 'console/metrics_profile_sections.html' with sections=sections|slice:":1" %}
-  {% include 'console/metrics_trend.html' %}
+  {% if report %}{% include 'console/metrics_trend.html' %}{% endif %}
   {% include 'console/metrics_profile_sections.html' with sections=sections|slice:"1:" %}
   {% endif %}
 </section>

@@ -189,6 +189,23 @@ def _grant_trend(grants, start_date, end_date):
     return report
 
 
+# Parts of the report about people granted access, which are always empty for open datasets.
+GRANT_SECTIONS = ('country', 'sector', 'category', 'account_age')
+GRANT_OVERVIEW = ('Unique users granted access', 'Users granted access who opened the dataset page (site)',
+                  'Distinct declared institution names among users granted access')
+
+
+def without_access_grants(report):
+    """The report of an open dataset: only site visits and AWS downloads."""
+    sections = []
+    for section in report['sections']:
+        if section['key'] == 'overview':
+            section = {**section, 'rows': [row for row in section['rows'] if row['label'] not in GRANT_OVERVIEW]}
+        if section['key'] not in GRANT_SECTIONS:
+            sections.append(section)
+    return {'sections': sections, 'trend': None}
+
+
 def dataset_report_csv(sections, start_date, end_date, filename, shared=False):
     """Every row of the report; the shared version hides counts below SMALL_COUNT."""
     response = HttpResponse(content_type='text/csv')

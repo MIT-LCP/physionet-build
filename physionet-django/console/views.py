@@ -13,7 +13,7 @@ from console.tasks import associated_task, get_associated_tasks
 from console.access_trends import ACCESS_DESCRIPTION, access_record_dates, approved_user_trends, pending_request_trend
 from console.credential_charts import credential_chart_panels
 from console.dataset_report import (
-    DATASET_REPORT_DESCRIPTION, DatasetReportForm, dataset_report, dataset_report_csv,
+    DATASET_REPORT_DESCRIPTION, DatasetReportForm, dataset_report, dataset_report_csv, without_access_grants,
 )
 from console.credential_metrics import (
     credential_annual_report, credential_annual_stats, credential_reapplication_csv, credential_summary_report,
@@ -5704,13 +5704,16 @@ def dataset_report_stats(request):
     projects = form.cleaned_data['projects']
     start, end = form.cleaned_data['start_date'], form.cleaned_data['end_date']
     report = dataset_report(projects, start, end)
+    open_access = all(project.access_policy == AccessPolicy.OPEN for project in projects)
+    if open_access:
+        report = without_access_grants(report)
     sections = usage_sections(report['sections'], 'access')
     by_key = {section['key']: section for section in sections}
     query = {'dataset': form.cleaned_data['dataset'], 'start_date': start.isoformat(), 'end_date': end.isoformat()}
     slug = projects[0].slug
 
     export = request.GET.get('export')
-    if export == 'monthly':
+    if export == 'monthly' and report['trend']:
         return report_csv(report['trend'])
     if export in ('csv', 'csv-shared'):
         shared = export == 'csv-shared'
@@ -5749,7 +5752,7 @@ def dataset_report_stats(request):
         'trend_export_query': urlencode({**query, 'export': 'monthly'}),
         'csv_query': urlencode({**query, 'export': 'csv'}),
         'shared_csv_query': urlencode({**query, 'export': 'csv-shared'}),
-        'open_access': all(project.access_policy == AccessPolicy.OPEN for project in projects),
+        'open_access': open_access,
     })
 
 

@@ -7,7 +7,8 @@ from django.utils import timezone
 
 from console.dataset_report import dataset_report
 from console.metrics_test_utils import MetricsTestCase
-from project.models import DataAccessRequest, DUASignature
+from project.enums import AccessPolicy
+from project.models import DataAccessRequest, DUASignature, PublishedProject
 from user.models import User
 
 
@@ -17,6 +18,9 @@ class TestDatasetReport(MetricsTestCase):
         # The demo data may already grant access to these versions; count only what each test creates.
         DUASignature.objects.filter(project__in=[self.dataset, self.version]).delete()
         DataAccessRequest.objects.filter(project__in=[self.dataset, self.version]).delete()
+        # Access is granted by signing the data use agreement, as for credentialed datasets.
+        PublishedProject.objects.filter(pk__in=[self.dataset.pk, self.version.pk]).update(
+            access_policy=AccessPolicy.CREDENTIALED)
         self.params = {'dataset': self.dataset.slug, 'start_date': '2020-01-01', 'end_date': '2020-12-31'}
 
     def sign(self, user, project, when=None):
@@ -79,6 +83,22 @@ class TestDatasetReport(MetricsTestCase):
             self.client.get(url, {**self.params, 'export': 'csv-shared'}).content.decode()))}
         self.assertEqual(shared['Unique users granted access'], '<5')
         self.assertEqual(self.client.get(url, {**self.params, 'export': 'monthly'}).status_code, 200)
+
+    def test_open_datasets_show_only_site_visits_and_aws_downloads(self):
+        PublishedProject.objects.filter(pk__in=[self.dataset.pk, self.version.pk]).update(
+            access_policy=AccessPolicy.OPEN)
+        self.client.force_login(self.admin)
+        url = reverse('dataset_report_stats')
+        page = self.client.get(url, self.params)
+        self.assertTrue(page.context['open_access'])
+        self.assertEqual([section['key'] for section in page.context['sections']],
+                         ['overview', 'version_visits', 'version_downloads'])
+        self.assertNotIn('Unique users granted access',
+                         [row['label'] for row in page.context['sections'][0]['rows']])
+        self.assertIsNone(page.context['report'])
+        self.assertContains(page, 'This dataset is open access')
+        exported = self.client.get(url, {**self.params, 'export': 'csv'}).content.decode()
+        self.assertNotIn('granted access', exported)
 
     def test_form_without_a_dataset_shows_only_the_form_and_bad_dates_are_rejected(self):
         self.client.force_login(self.admin)
