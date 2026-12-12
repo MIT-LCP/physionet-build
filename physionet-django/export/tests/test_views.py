@@ -410,6 +410,11 @@ class TestCitationFields(TestCase):
 
         self.assertIsNone(self.get_listed('test-citation-project')['citation'])
 
+    def test_legacy_project_has_no_citation(self):
+        PublishedProject.objects.filter(pk=self.project.pk).update(is_legacy=True)
+
+        self.assertIsNone(self.get_listed('test-citation-project')['citation'])
+
     @override_settings(PLATFORM_WIDE_CITATION={'APA': 'Platform citation.', 'BibTeX': None})
     def test_citations_hidden_when_the_page_hides_them(self):
         PublishedProject.objects.filter(pk=self.project.pk).update(display_publications=False)

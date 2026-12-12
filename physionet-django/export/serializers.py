@@ -156,8 +156,8 @@ class PublishedProjectSerializer(ProjectFieldsMixin, serializers.ModelSerializer
         # citation_text needs at least one author
         if not obj.display_publications or not obj.authors.all():
             return None
-        # citation_text is escaped HTML for the page (e.g. <i>...</i> and &amp;)
-        return unescape(strip_tags(obj.citation_text('APA')))
+        # citation_text is escaped HTML for the page (e.g. <i>...</i> and &amp;), and empty for legacy projects
+        return unescape(strip_tags(obj.citation_text('APA'))) or None
 
     def get_publication(self, obj):
         """The original publication shown on the project page, as {'citation', 'url'}, or None."""
