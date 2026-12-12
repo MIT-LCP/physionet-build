@@ -57,6 +57,15 @@ class SessionOnlyAuthentication(SessionAuthentication):
         return result
 
 
+def with_serializer_relations(queryset):
+    """
+    Load everything PublishedProjectSerializer reads from related objects up
+    front, so a list of projects doesn't make queries per project.
+    """
+    return queryset.select_related('core_project', 'license', 'dua', 'resource_type').prefetch_related(
+        'topics', 'authors', 'publications')
+
+
 class PublishedProjectList(mixins.ListModelMixin, generics.GenericAPIView):
     """
     List all published projects.
@@ -73,13 +82,14 @@ class PublishedProjectList(mixins.ListModelMixin, generics.GenericAPIView):
         - Access policy (Open, Restricted, Credentialed, Contributor Review) - as string
         - Topics (list of descriptive keywords)
         - Source URL (full URL to project page)
+        - Citation (APA, as shown on the project page; HTML) and original publication
 
     Authentication:
         - Session or Basic authentication required
         - Rate limited: 100 requests/hour for authenticated users
         - Rate limited: 20 requests/hour for anonymous users
     """
-    queryset = PublishedProject.objects.all().order_by('id').prefetch_related('topics')
+    queryset = with_serializer_relations(PublishedProject.objects.all().order_by('id'))
     authentication_classes = [SessionAuthentication, BasicAuthentication]
     serializer_class = PublishedProjectSerializer
     throttle_classes = [StandardRateThrottle, StandardAnonRateThrottle]
@@ -302,7 +312,7 @@ class PublishedProjectSearch(mixins.ListModelMixin, generics.GenericAPIView):
             resource_type_list = [x.capitalize() for x in resource_type]
 
         resource_type_list = ProjectType.objects.filter(name__in=resource_type_list).values_list('id', flat=True)
-        queryset = get_content(resource_type_list, 'relevance', 'desc', search_term)
+        queryset = with_serializer_relations(get_content(resource_type_list, 'relevance', 'desc', search_term))
 
         return queryset
 
