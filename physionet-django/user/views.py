@@ -304,10 +304,13 @@ def activate_user(request, uidb64, token):
                 redirect_url = request.path.replace(token, activation_url_token)
                 return HttpResponseRedirect(redirect_url)
     else:
-        if token == activation_url_token:
-            session_token = request.session.get(activation_session_token)
+        session_token = request.session.get(activation_session_token)
+        # Check the activation token before the form, so that the password is
+        # only validated for a valid activation link
+        if (token == activation_url_token
+                and default_token_generator.check_token(user, session_token)):
             form = forms.ActivationForm(user=user, data=request.POST)
-            if form.is_valid() and default_token_generator.check_token(user, session_token):
+            if form.is_valid():
                 with transaction.atomic():
                     user.set_password(form.cleaned_data['password1'])
                     user.is_active = True
