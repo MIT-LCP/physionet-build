@@ -122,7 +122,7 @@ Each item has the [project fields](#project-endpoints) plus:
 | `publication` | object or null | Original publication, `{"citation": "...", "url": "..."}` ("Additionally, please cite the original publication") |
 | `platform_citation` | string or null | Standard citation for the platform, in APA style, as plain text ("Please include the standard citation for PhysioNet"). The same for every project, and `null` when the site doesn't set one. |
 
-The three citation fields are `null` when the project page doesn't show citations, or when there is nothing to show (for example a project without a publication).
+The three citation fields are `null` when the project page doesn't show citations, or when there is nothing to show (for example a legacy project, which has no project citation, or a project without a publication).
 
 Example:
 
