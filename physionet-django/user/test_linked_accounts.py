@@ -3,8 +3,8 @@ Tests for the linked account table, its mapping from the old ORCID and KHDP
 tables, and the backfill, check and restore commands.
 
 The test database holds the demo data, which has one ORCID link (user
-george, iD '12345'), so these tests filter by user instead of assuming the
-tables are empty.
+george, iD '12345') in both tables, so these tests filter by user instead of
+assuming the tables are empty.
 """
 import datetime
 from decimal import Decimal
@@ -72,6 +72,13 @@ def make_orcid(user, linked_at=LINKED_AT, **fields):
     row = Orcid.objects.create(user=user, **{**ORCID_FIELDS, **fields})
     Orcid.objects.filter(pk=row.pk).update(datetime_added=linked_at)
     return Orcid.objects.get(pk=row.pk)
+
+
+def make_linked_orcid(user, **fields):
+    """Link an ORCID iD as the site does: an old row with only the given fields, then its new row."""
+    row = Orcid.objects.create(user=user, **fields)
+    sync_user(user, LinkedAccount.Provider.ORCID)
+    return row
 
 
 def make_khdp(user, linked_at=KHDP_LINKED_AT, **fields):
@@ -217,6 +224,9 @@ class BackfillTests(TestCase):
     def test_copies_every_field(self):
         make_orcid(self.user)
         make_khdp(self.user)
+        # The demo data links george in both tables; remove his new row so the
+        # run has to copy it.
+        LinkedAccount.objects.filter(user__username='george').delete()
         run('backfill_linked_accounts')
         expected = {
             'orcid': {
@@ -292,6 +302,7 @@ class BackfillTests(TestCase):
             with self.subTest(user=user.username):
                 self.assertFalse(LinkedAccount.objects.filter(user=user).exists())
         self.assertEqual(LinkedAccount.objects.get(user=self.user).external_id, ORCID_ID)
+        # The demo link, already in both tables, is kept.
         self.assertTrue(LinkedAccount.objects.filter(user__username='george').exists())
 
 

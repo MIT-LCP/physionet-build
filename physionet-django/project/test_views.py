@@ -51,7 +51,9 @@ from project import openalex
 from project.authorization.access import can_access_project
 from project.validators import validate_abstract_word_count
 from user.enums import TrainingStatus
-from user.models import Orcid, PersonalAccessToken, Training, TrainingType, User
+from user.linked_accounts import sync_user
+from user.models import LinkedAccount, Orcid, PersonalAccessToken, Training, TrainingType, User
+from user.test_linked_accounts import make_linked_orcid
 from user.test_views import TestMixin, prevent_request_warnings
 from project.views import ARCHIVE_VIEW_DAYS, _format_chart_data
 
@@ -1230,15 +1232,59 @@ class TestAccessPublished(TestMixin):
         authors = list(project.authors.order_by('display_order'))
         url = reverse('published_project', args=(project.slug, project.version))
 
-        Orcid.objects.filter(user__in=[a.user for a in authors]).delete()
+        users = [a.user for a in authors]
+        Orcid.objects.filter(user__in=users).delete()
+        LinkedAccount.objects.filter(user__in=users, provider=LinkedAccount.Provider.ORCID).delete()
         response = self.client.get(url)
         self.assertNotContains(response, 'class="author-orcid"')
 
         orcid_id = '0000-0002-1825-0097'
         Orcid.objects.create(user=authors[0].user, orcid_id=orcid_id)
+        sync_user(authors[0].user, LinkedAccount.Provider.ORCID)
         response = self.client.get(url)
         self.assertContains(response, 'class="author-orcid"', count=1)
         self.assertContains(response, f'href="{settings.ORCID_DOMAIN}/{orcid_id}"')
+
+    def test_author_info_preloads_orcid_links(self):
+        """
+        get_author_info preloads the authors' ORCID links, so reading them runs no queries.
+        """
+        project = PublishedProject.objects.get(slug='demoeicu', version='2.0.0')
+        orcid_id = '0000-0003-1415-9269'
+        make_linked_orcid(User.objects.get(username='aewj'), orcid_id=orcid_id)
+        george_orcid_id = LinkedAccount.objects.get(
+            user__username='george', provider=LinkedAccount.Provider.ORCID).external_id
+
+        submitting_author, coauthors = project.get_author_info(separate_submitting=True)
+        cases = {
+            'all authors': list(project.get_author_info()),
+            'submitting author and coauthors': [submitting_author, *coauthors],
+        }
+        for case, authors in cases.items():
+            with self.subTest(case=case):
+                with self.assertNumQueries(0):
+                    orcid_ids = {a.user.username: (a.user.has_orcid(), a.user.get_orcid_id()) for a in authors}
+                self.assertEqual(orcid_ids['aewj'], (True, orcid_id))
+                self.assertEqual(orcid_ids['george'], (True, george_orcid_id))
+                self.assertEqual(orcid_ids['rgmark'], (False, None))
+
+    def test_published_page_query_count_does_not_grow_with_authors(self):
+        project = PublishedProject.objects.get(slug='demopsn')
+        url = reverse('published_project', args=(project.slug, project.version))
+        # Warm the view count, site and content type caches before comparing query counts.
+        self.client.get(url)
+        with CaptureQueriesContext(connection) as before:
+            self.client.get(url)
+
+        user = User.objects.get(username='rgmark')
+        orcid_id = '0000-0002-1694-233X'
+        PublishedAuthor.objects.create(project=project, user=user, first_names='Roger', last_name='Mark',
+                                       display_order=project.authors.count() + 1)
+        make_linked_orcid(user, orcid_id=orcid_id)
+        with CaptureQueriesContext(connection) as after:
+            response = self.client.get(url)
+        self.assertContains(response, f'href="{settings.ORCID_DOMAIN}/{orcid_id}"')
+        self.assertEqual(len(before), len(after))
 
     def test_pending_training_requirements(self):
         project = PublishedProject.objects.get(title='Demo eICU Collaborative Research Database')
@@ -2392,10 +2438,11 @@ class TestDataAccessRequestsInbox(TestMixin):
         self.project = PublishedProject.objects.get(title=self.PROJECT_NAME)
         self.url = reverse('data_access_requests_inbox')
 
-    def _make_request(self, title, status=DataAccessRequest.PENDING_VALUE, decided_days_ago=0, duration_days=None):
+    def _make_request(self, title, status=DataAccessRequest.PENDING_VALUE, decided_days_ago=0, duration_days=None,
+                      requester=None):
         decided = status != DataAccessRequest.PENDING_VALUE
         return DataAccessRequest.objects.create(
-            requester=User.objects.get(username=self.REQUESTER),
+            requester=requester or User.objects.get(username=self.REQUESTER),
             project=self.project,
             data_use_title=title,
             data_use_purpose='purpose',
@@ -2486,9 +2533,29 @@ class TestDataAccessRequestsInbox(TestMixin):
 
     def test_requester_orcid_shown(self):
         self._make_request('Orcid study')
-        Orcid.objects.create(user=User.objects.get(username=self.REQUESTER), orcid_id='0000-0002-8983-9907')
+        requester = User.objects.get(username=self.REQUESTER)
+        Orcid.objects.create(user=requester, orcid_id='0000-0002-8983-9907')
+        sync_user(requester, LinkedAccount.Provider.ORCID)
 
         self.assertContains(self._get(), 'https://orcid.org/0000-0002-8983-9907')
+
+    def test_query_count_does_not_grow_with_number_of_requesters(self):
+        self._make_request('First study')
+        self.client.login(username=self.MANAGER, password=self.PASSWORD)
+        # Warm the caches before comparing query counts.
+        self.client.get(self.url)
+        with CaptureQueriesContext(connection) as before:
+            self.client.get(self.url)
+
+        requester = User.objects.get(username='aewj')
+        orcid_id = '0000-0001-5000-0007'
+        make_linked_orcid(requester, orcid_id=orcid_id)
+        self._make_request('Second study', requester=requester)
+        with CaptureQueriesContext(connection) as after:
+            response = self.client.get(self.url)
+        self.assertContains(response, 'Second study')
+        self.assertContains(response, f'https://orcid.org/{orcid_id}')
+        self.assertEqual(len(before), len(after))
 
     def test_only_managers_see_requests(self):
         self._make_request('Secret study')

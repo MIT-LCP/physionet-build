@@ -38,7 +38,7 @@ from user.models import (
     Orcid,
 )
 from user.backends import is_login_limited
-from user.linked_accounts import sync_user
+from user.linked_accounts import held_by_another_user, sync_user
 from user.trainingreport import TrainingCertificateError, find_training_report_url
 from user.userfiles import UserFiles
 from user.validators import (
@@ -1052,7 +1052,7 @@ class OrcidRegistrationForm(RegistrationForm):
 
     def clean(self):
         cleaned_data = super().clean()
-        if Orcid.objects.filter(orcid_id=self.orcid_token.get('orcid')).exists():
+        if held_by_another_user(None, LinkedAccount.Provider.ORCID, self.orcid_token.get('orcid')):
             raise forms.ValidationError(ORCID_ID_LINKED_MESSAGE)
         return cleaned_data
 

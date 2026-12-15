@@ -31,9 +31,11 @@ Applied: {{ application.application_datetime|date }}</p>
   <li>Position: <mark>{{ application.job_title }}</mark></li>
   <li>Research category: <mark>{{ application.get_researcher_category_display }}</mark></li>
   <li>ORCID: <mark>
-    {% if application.user.orcid %}<img src='{% static "images/ORCIDiD_icon24x24.png" %}' />
-      <a href="{{ application.user.orcid.get_orcid_url }}/{{ application.user.orcid.orcid_id }}" rel="noopener" target="_blank">{{ application.user.orcid.get_orcid_url }}/{{ application.user.orcid.orcid_id }}</a>
+    {% with orcid_url=application.user.get_orcid_profile_url %}
+    {% if orcid_url %}<img src='{% static "images/ORCIDiD_icon24x24.png" %}' />
+      <a href="{{ orcid_url }}" rel="noopener" target="_blank">{{ orcid_url }}</a>
     {% else %}No ORCID iD linked{% endif %}
+    {% endwith %}
   </mark></li>
 </ul>
 
@@ -99,9 +101,11 @@ Applied: {{ application.application_datetime|date }}</p>
     {% endif %}
     <li>Credentialed User: <mark>{{ application.ref_credentialed_flag|yesno:"Yes,No" }}</mark></li>
     <li>ORCID: <mark>
-      {% if application.get_reference_user.orcid %}<img src='{% static "images/ORCIDiD_icon24x24.png" %}' />
-        <a href="{{ application.get_reference_user.orcid.get_orcid_url }}/{{ application.get_reference_user.orcid.orcid_id }}" rel="noopener">{{ application.get_reference_user.orcid.get_orcid_url }}/{{ application.get_reference_user.orcid.orcid_id }}</a>
+      {% with orcid_url=application.get_reference_user.get_orcid_profile_url %}
+      {% if orcid_url %}<img src='{% static "images/ORCIDiD_icon24x24.png" %}' />
+        <a href="{{ orcid_url }}" rel="noopener">{{ orcid_url }}</a>
       {% else %}No ORCID iD linked{% endif %}
+      {% endwith %}
     </mark></li>
   </ul>
 {% else %}

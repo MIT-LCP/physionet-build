@@ -50,7 +50,7 @@ from project.utility import (
     normalize_copyedit_html_with_rules,
     normalize_project_content,
 )
-from user.models import AssociatedEmail, User
+from user.models import AssociatedEmail, LinkedAccount, Orcid, User
 from physionet.models import FrontPageButton, Section, StaticPage
 from user.test_views import TestMixin, prevent_request_warnings
 
@@ -397,6 +397,25 @@ class TestUserManagement(TestMixin):
         self.assertEqual(rows['rgmark']['newsletter_email'], subscribed_email.email)
         self.assertNotEqual(rows['rgmark']['newsletter_subscribed_at'], '')
         self.assertEqual(rows['admin']['newsletter_email'], '')
+
+    def test_download_users_includes_orcid_id(self):
+        # Linked only in the new table, so the export must read that one
+        linked = User.objects.get(username='aewj')
+        orcid_id = '0000-0002-9079-593X'
+        LinkedAccount.objects.create(user=linked, provider=LinkedAccount.Provider.ORCID,
+                                     external_id=orcid_id, linked_at=timezone.now())
+        unlinked = User.objects.get(username='rgmark')
+        self.assertFalse(Orcid.objects.filter(user__in=[linked, unlinked]).exists())
+        self.assertFalse(LinkedAccount.objects.filter(user=unlinked).exists())
+
+        self.client.login(username='admin', password='Tester11!')
+        response = self.client.get(reverse('download_users'))
+        self.assertEqual(response.status_code, 200)
+        content = b''.join(response.streaming_content).decode()
+        rows = {row['username']: row for row in csv.DictReader(io.StringIO(content))}
+
+        self.assertEqual(rows['aewj']['orcid_id'], orcid_id)
+        self.assertEqual(rows['rgmark']['orcid_id'], '')
 
 
 class TestState(TestMixin):

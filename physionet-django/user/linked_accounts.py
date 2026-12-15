@@ -102,9 +102,10 @@ def held_by_another_user(user, provider, external_id):
     """
     Return whether another user's old or LinkedAccount row has this identifier.
 
-    `user` is None for a new user (sign-up): then any row counts. The views
-    that write the old rows call this after an IntegrityError, to tell a
-    clash with another user's link from other failures.
+    `user` is None for a new user (sign-up): then any row counts. Linking
+    and sign-up call this before saving, to refuse an identifier another
+    user holds, and again after an IntegrityError, to tell a clash with
+    another user's link from other failures.
     """
     mapping = PROVIDERS[provider]
     old_rows = mapping.old_model.objects.filter(**{mapping.id_field: external_id})

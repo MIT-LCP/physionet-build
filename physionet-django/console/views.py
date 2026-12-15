@@ -2401,7 +2401,8 @@ def credential_processing(request):
     Process applications for credentialed access.
     """
     applications = CredentialApplication.objects.filter(
-        status=CredentialApplication.Status.PENDING).select_related('user__profile')
+        status=CredentialApplication.Status.PENDING
+    ).select_related('user__profile').prefetch_related('user__linked_accounts')
 
     # Allow filtering by event.
     if 'event' in request.GET:
@@ -3327,7 +3328,8 @@ def download_users(request):
                  queryset=CredentialApplication.objects.filter(
                      status=CredentialApplication.Status.ACCEPTED
                  ).order_by('decision_datetime'),
-                 to_attr='accepted_credentials'))
+                 to_attr='accepted_credentials'),
+        'linked_accounts')
 
     # Annotate the newsletter address rather than querying it per user
     newsletter_emails = AssociatedEmail.objects.filter(

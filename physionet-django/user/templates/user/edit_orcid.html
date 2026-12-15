@@ -17,10 +17,10 @@
         expedite the application process.  In the future, we hope to add an option for sending information about
         published project(s) to your ORCID profile.</p>
     {% include "inline_form_snippet.html" %}
-    {% if orcid %}
+    {% if orcid_url %}
         <p><img src="{% static "images/ORCIDiD_icon24x24.png" %}" />
-           <a href="{{ orcid.get_orcid_url }}/{{ orcid.orcid_id }}" rel="noopener">
-               {{ orcid.get_orcid_url }}/{{ orcid.orcid_id }}</a></p>
+           <a href="{{ orcid_url }}" rel="noopener">
+               {{ orcid_url }}</a></p>
         <button class="btn btn-primary btn-rsp" type="submit" name="remove_orcid" value="make_request">
             <img src="{% static "images/ORCIDiD_icon24x24.png" %}" /> Unlink ORCID</button>
     {% else %}

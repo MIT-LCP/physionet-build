@@ -1,10 +1,11 @@
+from django.conf import settings
 from django.test import TestCase
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 from unittest.mock import patch
 
-from user.models import AssociatedEmail, CredentialApplication, CredentialReview, User
+from user.models import AssociatedEmail, CredentialApplication, CredentialReview, LinkedAccount, User
 
 
 class CredentialReferenceAccountTests(TestCase):
@@ -157,6 +158,35 @@ class CredentialReferenceAccountTests(TestCase):
         })
         self.assertIn('Responding account: <mark>reference</mark>', page)
         self.assertNotIn('Responding account: <mark>otheruser</mark>', page)
+
+    def test_review_page_shows_orcid_links(self):
+        # Linked only in LinkedAccount, so the page must read the new table.
+        self.application.reference_user = self.reference
+        self.application.save()
+        for user, orcid_id in ((self.applicant, '0000-0001-7135-2116'), (self.reference, '0000-0002-3208-7409')):
+            LinkedAccount.objects.create(
+                user=user, provider=LinkedAccount.Provider.ORCID, external_id=orcid_id, linked_at=timezone.now(),
+            )
+
+        page = render_to_string('console/application_display_table.html', {
+            'application': self.application, 'training_list': {},
+        })
+
+        applicant_url = f'{settings.ORCID_DOMAIN}/0000-0001-7135-2116'
+        reference_url = f'{settings.ORCID_DOMAIN}/0000-0002-3208-7409'
+        self.assertIn(f'<a href="{applicant_url}" rel="noopener" target="_blank">{applicant_url}</a>', page)
+        self.assertIn(f'<a href="{reference_url}" rel="noopener">{reference_url}</a>', page)
+        self.assertNotIn('No ORCID iD linked', page)
+
+    def test_review_page_without_orcid_links(self):
+        self.application.reference_user = self.reference
+        self.application.save()
+
+        page = render_to_string('console/application_display_table.html', {
+            'application': self.application, 'training_list': {},
+        })
+
+        self.assertEqual(page.count('No ORCID iD linked'), 2)
 
     def test_legacy_response_falls_back_to_invitation_email(self):
         self.reference.is_credentialed = True

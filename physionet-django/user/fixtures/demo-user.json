@@ -9855,6 +9855,21 @@
   }
 },
 {
+  "model": "user.linkedaccount",
+  "pk": 1,
+  "fields": {
+    "user": [
+      "george"
+    ],
+    "provider": "orcid",
+    "external_id": "12345",
+    "linked_at": "2021-04-10T15:51:15.446Z",
+    "provider_data": {
+      "name": ""
+    }
+  }
+},
+{
   "model": "user.credentialapplication",
   "pk": 1,
   "fields": {

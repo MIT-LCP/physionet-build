@@ -3,11 +3,12 @@ import json
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from console.utility import generate_doi_payload
 from project.models import ActiveProject, Funding, PublishedProject, SubmissionStatus
 from project.validators import normalize_funder_identifier, validate_funder_identifier
-from user.models import User
+from user.models import LinkedAccount, Orcid, User
 from user.test_views import TestMixin
 
 FIXTURES = [
@@ -200,6 +201,27 @@ class TestFundingMetadata(TestCase):
             'funderIdentifierType': 'ROR',
             'awardNumber': 'R01-EB017205',
         }])
+
+    def test_datacite_payload_orcid_identifiers(self):
+        # Linked only in the new table, so the payload must read that one
+        linked = User.objects.get(username='aewj')
+        orcid_id = '0000-0002-9079-593X'
+        LinkedAccount.objects.create(user=linked, provider=LinkedAccount.Provider.ORCID,
+                                     external_id=orcid_id, linked_at=timezone.now())
+        unlinked = User.objects.get(username='rgmark')
+        self.assertFalse(Orcid.objects.filter(user__in=[linked, unlinked]).exists())
+        self.assertFalse(LinkedAccount.objects.filter(user=unlinked).exists())
+
+        payload = generate_doi_payload(self.project, event='publish')
+        creators = {c['name']: c for c in payload['data']['attributes']['creators']}
+        linked_name = self.project.authors.get(user=linked).get_full_name(reverse=True)
+        unlinked_name = self.project.authors.get(user=unlinked).get_full_name(reverse=True)
+        self.assertEqual(creators[linked_name]['nameIdentifiers'], [{
+            'nameIdentifier': f'https://orcid.org/{orcid_id}',
+            'nameIdentifierScheme': 'ORCID',
+            'schemeUri': 'https://orcid.org/',
+        }])
+        self.assertNotIn('nameIdentifiers', creators[unlinked_name])
 
     def test_datacite_payload_crossref_without_award(self):
         self.project.funding.all().delete()

@@ -527,25 +527,35 @@ class User(AbstractBaseUser, PermissionsMixin):
         """
         return self.is_superuser or self.has_perm('user.can_view_admin_console')
 
+    def _linked_orcid(self):
+        """
+        Returns the user's ORCID LinkedAccount row, or None. Uses the
+        user's linked accounts if the caller prefetched them.
+        """
+        for account in self.linked_accounts.all():
+            if account.provider == LinkedAccount.Provider.ORCID:
+                return account
+        return None
+
     def has_orcid(self):
         """
-        Returns True if the user has an orcid.
+        Returns True if the user has linked an ORCID iD.
         """
-        try:
-            if self.orcid:
-                return True
-        except Orcid.DoesNotExist:
-            pass
-        return False
+        return self._linked_orcid() is not None
 
     def get_orcid_id(self):
         """
-        Returns the user's orcid.
+        Returns the user's ORCID iD, or None.
         """
-        try:
-            return self.orcid.orcid_id
-        except Orcid.DoesNotExist:
-            return None
+        account = self._linked_orcid()
+        return account.external_id if account else None
+
+    def get_orcid_profile_url(self):
+        """
+        Returns the URL of the user's ORCID profile, or None.
+        """
+        orcid_id = self.get_orcid_id()
+        return f'{settings.ORCID_DOMAIN}/{orcid_id}' if orcid_id else None
 
     def is_from_restricted_country(self):
         """
@@ -914,10 +924,6 @@ class Orcid(models.Model):
     class Meta:
         default_permissions = ()
 
-    @staticmethod
-    def get_orcid_url():
-        return settings.ORCID_DOMAIN
-
 
 class KhdpAccount(models.Model):
     """Stores KHDP OAuth linkage and tokens.
@@ -982,8 +988,9 @@ class LinkedAccount(models.Model):
     """
     An account at an outside identity provider (ORCID or KHDP) linked to a user.
 
-    This table is meant to replace Orcid and KhdpAccount. For now it is only
-    filled from them (see user/linked_accounts.py) and nothing reads it.
+    This table is meant to replace Orcid and KhdpAccount. For now it is
+    filled from them (see user/linked_accounts.py); User.has_orcid() and
+    User.get_orcid_id() read the ORCID row.
 
     external_id is the provider's identifier for the account: the ORCID iD,
     or the KHDP publicUuid. provider_data holds the other fields kept from
