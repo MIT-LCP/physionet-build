@@ -139,6 +139,7 @@ urlpatterns = [
     path('usage/submission/stats/', views.submission_stats, name='submission_stats'),
     path('usage/users/stats/', views.user_stats, name='user_stats'),
     path('usage/downloads/stats/', views.download_stats, name='download_stats'),
+    path('usage/dataset-report/', views.dataset_report_stats, name='dataset_report_stats'),
     path('downloads/', views.downloads, name='downloads'),
     path('download/users/', views.download_users, name='download_users'),
     path('download/projects/', views.download_projects, name='download_projects'),
