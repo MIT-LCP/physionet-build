@@ -431,6 +431,9 @@ class TestAccessMetrics(MetricsTestCase):
         url = reverse('access_request_stats')
         params = {'start_date': '2020-01-01', 'end_date': '2020-12-31'}
         page = self.client.get(url, params)
+        # The total row stands out from the dataset rows, like the total of the pending requests summary.
+        self.assertRegex(page.content.decode(),
+                         r'<tr class="font-weight-bold">\s*<th scope="row">All datasets</th><td>5</td>')
         chart = next(s for s in page.context['sections'] if s['key'] == 'decision_time')['period_chart']
         self.assertEqual(chart['labels'], [self.dataset.slug])
         self.assertEqual(chart['series'][0]['values'], [3.0])
