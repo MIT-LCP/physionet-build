@@ -26,6 +26,11 @@ ACCESS_DESCRIPTION = (
 )
 
 
+ACCESS_PAGE_DESCRIPTION = (
+    'Selected period: requests and decisions between the chosen dates. Current snapshot: pending queue as of '
+    'now. ' + ACCESS_DESCRIPTION
+)
+
 ACCESS_DATES_CACHE_KEY = 'console:access-requests:record-dates:v1'
 COLORS = ['#2563eb', '#ea580c', '#15803d', '#b91c1c', '#7c3aed', '#0891b2', '#a16207', '#be185d']
 MARKERS = ['circle', 'square', 'triangle', 'diamond', 'plus', 'cross', 'triangle-down', 'hexagon']
