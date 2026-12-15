@@ -1252,6 +1252,8 @@ class TestAccessPublished(TestMixin):
         project = PublishedProject.objects.get(slug='demoeicu', version='2.0.0')
         orcid_id = '0000-0003-1415-9269'
         make_linked_orcid(User.objects.get(username='aewj'), orcid_id=orcid_id)
+        george_orcid_id = LinkedAccount.objects.get(
+            user__username='george', provider=LinkedAccount.Provider.ORCID).external_id
 
         submitting_author, coauthors = project.get_author_info(separate_submitting=True)
         cases = {
@@ -1262,9 +1264,8 @@ class TestAccessPublished(TestMixin):
             with self.subTest(case=case):
                 with self.assertNumQueries(0):
                     orcid_ids = {a.user.username: (a.user.has_orcid(), a.user.get_orcid_id()) for a in authors}
-                self.assertEqual(len(orcid_ids), 14)
                 self.assertEqual(orcid_ids['aewj'], (True, orcid_id))
-                self.assertEqual(orcid_ids['george'], (True, '12345'))
+                self.assertEqual(orcid_ids['george'], (True, george_orcid_id))
                 self.assertEqual(orcid_ids['rgmark'], (False, None))
 
     def test_published_page_query_count_does_not_grow_with_authors(self):

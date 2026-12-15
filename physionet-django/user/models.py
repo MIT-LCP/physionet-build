@@ -924,10 +924,6 @@ class Orcid(models.Model):
     class Meta:
         default_permissions = ()
 
-    @staticmethod
-    def get_orcid_url():
-        return settings.ORCID_DOMAIN
-
 
 class KhdpAccount(models.Model):
     """Stores KHDP OAuth linkage and tokens.
