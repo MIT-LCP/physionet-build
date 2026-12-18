@@ -1,8 +1,11 @@
 import datetime
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from events.models import CohostInvitation, Event, EventApplication, EventParticipant
+from events.models import CohostInvitation, Event, EventApplication, EventDataset, EventParticipant
+from project.models import PublishedProject
 from user.models import User
 from user.test_views import TestMixin
 
@@ -364,6 +367,49 @@ class TestEventCohosts(TestMixin):
         self.login(self.cohost)
         response = self.client.get(reverse('event_home'))
         self.assertContains(response, f'#participants-modal-{self.event.id}')
+
+    def test_event_home_queries_do_not_grow_with_participants_or_applications(self):
+        """
+        The events page makes the same number of queries however many events,
+        participants and applications it lists.
+        """
+        EventDataset.objects.create(event=self.event, dataset=PublishedProject.objects.first())
+
+        def add_rows(event, prefix, count):
+            for index in range(count):
+                participant = User.objects.create_user(
+                    email=f'{prefix}-participant-{index}@example.com', password='Tester11!',
+                    username=f'{prefix}participant{index}', first_names='Participant', last_name=str(index))
+                EventParticipant.objects.create(event=event, user=participant)
+                for status in EventApplication.EventApplicationStatus:
+                    applicant = User.objects.create_user(
+                        email=f'{prefix}-{status}-{index}@example.com', password='Tester11!',
+                        username=f'{prefix}{status}{index}'.lower(), first_names='Applicant', last_name=str(index))
+                    EventApplication.objects.create(event=event, user=applicant, status=status)
+
+        def count_event_home_queries():
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get(reverse('event_home'))
+            self.assertEqual(response.status_code, 200)
+            return len(queries)
+
+        self.login(self.host)
+        add_rows(self.event, 'first', 1)
+        # The first request also loads cached values such as the current site
+        count_event_home_queries()
+        expected = count_event_home_queries()
+
+        add_rows(self.event, 'second', 3)
+        other_event = Event.objects.create(
+            title='Second cohost test event',
+            category='Course',
+            host=self.host,
+            start_date=datetime.date.today(),
+            end_date=datetime.date.today() + datetime.timedelta(days=7),
+        )
+        EventParticipant.objects.create(event=other_event, user=self.cohost, is_cohost=True)
+        add_rows(other_event, 'other', 2)
+        self.assertEqual(count_event_home_queries(), expected)
 
     def test_cohost_can_invite_and_cancel_cohost(self):
         self.login(self.cohost)
