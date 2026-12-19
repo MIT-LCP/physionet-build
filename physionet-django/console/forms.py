@@ -93,10 +93,7 @@ class SubmissionStatsPeriodForm(forms.Form):
         initial=DEFAULT_MONTHS,
         min_value=1,
         max_value=MAX_MONTHS,
-        widget=forms.NumberInput(attrs={
-            'class': 'form-control',
-            'style': 'width: 6rem;',
-        }),
+        widget=forms.NumberInput(attrs={'class': 'form-control'}),
     )
 
 

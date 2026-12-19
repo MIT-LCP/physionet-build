@@ -369,12 +369,68 @@ class TestSubmissionStats(TestCase):
     def current_month_bucket(stats):
         return next(iter(next(iter(stats.values())).values()))
 
+    def test_period_control_accepts_valid_value(self):
+        response = self.client.get(reverse('submission_stats'), {'months': 6})
+
+        self.assertEqual(response.context['months'], 6)
+        self.assertEqual(self.bucket_count(response.context['stats']), 6)
+
+    def test_period_control_rejects_invalid_value(self):
+        response = self.client.get(reverse('submission_stats'), {'months': 0})
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(response.context['period_form'].errors)
+        # The page still shows the default window
+        self.assertEqual(self.bucket_count(response.context['stats']), 18)
+
+    def test_contributor_dates_without_months_use_the_default_window(self):
+        response = self.client.get(reverse('submission_stats'),
+                                   {'start_date': '2024-06-01', 'end_date': '2024-12-31'})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context['period_form'].errors)
+        self.assertEqual(response.context['months'], 18)
+
+    def test_months_set_the_monthly_charts_titles_and_csv(self):
+        response = self.client.get(reverse('submission_stats'), {'months': 3})
+        self.assertEqual(response.context['monthly_charts']['activity']['labels'],
+                         ['2024-11', '2024-12', '2025-01'])
+        self.assertEqual(response.context['monthly_charts']['start_date'], '2024-11-01')
+        self.assertContains(response, 'Project activity by month (past 3 months)')
+        self.assertContains(response, 'export=csv&amp;table=monthly&amp;months=3')
+        # The yearly charts keep their 6-year window
+        self.assertEqual(response.context['yearly_charts']['activity']['labels'],
+                         [str(year) for year in range(2020, 2026)])
+
+        export = self.client.get(reverse('submission_stats'),
+                                 {'export': 'csv', 'table': 'monthly', 'months': 3})
+        periods = [line.split(',')[0] for line in export.content.decode().splitlines()[1:]]
+        self.assertEqual(periods, ['2024-11', '2024-12', '2025-01'])
+
+    def test_yearly_stats_cover_six_years_beyond_the_monthly_window(self):
+        published = PublishedProject.objects.filter(is_legacy=False).first()
+        within_years = timezone.make_aware(datetime.datetime(2020, 1, 1))
+        before_years = within_years - datetime.timedelta(microseconds=1)
+
+        PublishedProject.objects.filter(pk=published.pk).update(publish_datetime=before_years)
+        before = get_submission_stats(1)
+        self.assertEqual(list(before.yearly), [2025, 2024, 2023, 2022, 2021, 2020])
+
+        PublishedProject.objects.filter(pk=published.pk).update(publish_datetime=within_years)
+        after = get_submission_stats(1)
+        self.assertEqual(after.yearly[2020][3], before.yearly[2020][3] + 1)
+        # Months outside the monthly window are counted only in the yearly table
+        self.assertEqual(after.monthly, before.monthly)
+        self.assertEqual(after.monthly_periods, {(2025, 'January'): '2025-01'})
+
+    def test_yearly_stats_match_the_monthly_counts_of_the_same_months(self):
+        stats = get_submission_stats(13)
+        self.assertEqual(stats.yearly[2025], stats.monthly[2025]['January'])
+        self.assertEqual(stats.yearly[2024], [sum(counts) for counts in zip(*stats.monthly[2024].values())])
 
     def test_stats_use_bounded_queries_without_selecting_snapshots(self):
         ContentType.objects.clear_cache()
 
         with CaptureQueriesContext(connection) as queries:
-            stats = get_submission_stats(18)
+            stats = get_submission_stats(18).monthly
 
         self.assertEqual(self.bucket_count(stats), 18)
         self.assertLessEqual(len(queries), 6)
@@ -385,7 +441,7 @@ class TestSubmissionStats(TestCase):
         self.assertIn('decision_datetime', sql)
 
     def test_current_month_submission_and_rejection_are_counted(self):
-        before = self.current_month_bucket(get_submission_stats(1))
+        before = self.current_month_bucket(get_submission_stats(1).monthly)
         project = ActiveProject.objects.first()
         log = EditLog.objects.create(
             project=project,
@@ -396,7 +452,7 @@ class TestSubmissionStats(TestCase):
         )
         EditLog.objects.filter(pk=log.pk).update(submission_datetime=timezone.now())
 
-        after = self.current_month_bucket(get_submission_stats(1))
+        after = self.current_month_bucket(get_submission_stats(1).monthly)
 
         self.assertEqual(after[1], before[1] + 1)
         self.assertEqual(after[4], before[4] + 1)
@@ -435,7 +491,7 @@ class TestSubmissionStats(TestCase):
                 PublishedProject.objects.filter(pk=published.pk).update(
                     creation_datetime=before_start, publish_datetime=before_start,
                 )
-                before = get_submission_stats(2)
+                before = get_submission_stats(2).monthly
 
                 ActiveProject.objects.filter(pk=active.pk).update(creation_datetime=timestamp)
                 PublishedProject.objects.filter(pk=published.pk).update(
@@ -452,7 +508,7 @@ class TestSubmissionStats(TestCase):
                     # submission_datetime uses auto_now_add.
                     EditLog.objects.filter(pk=log.pk).update(submission_datetime=timestamp)
 
-                self.assert_monthly_increases(before, get_submission_stats(2), december, january)
+                self.assert_monthly_increases(before, get_submission_stats(2).monthly, december, january)
 
     def test_columns_use_each_milestone_date_and_local_month(self):
         before_window = timezone.make_aware(datetime.datetime(2024, 11, 15))
@@ -465,7 +521,7 @@ class TestSubmissionStats(TestCase):
         PublishedProject.objects.filter(pk=published.pk).update(
             creation_datetime=before_window, publish_datetime=before_window,
         )
-        before = get_submission_stats(2)
+        before = get_submission_stats(2).monthly
 
         PublishedProject.objects.filter(pk=published.pk).update(publish_datetime=december)
         for project, submitted, is_resubmission, decision, decided in (
@@ -484,7 +540,7 @@ class TestSubmissionStats(TestCase):
             EditLog.objects.filter(pk=log.pk).update(submission_datetime=submitted)
 
         self.assert_monthly_increases(
-            before, get_submission_stats(2),
+            before, get_submission_stats(2).monthly,
             december=[0, 1, 0, 1, 0],
             january=[0, 0, 2, 0, 1],
         )

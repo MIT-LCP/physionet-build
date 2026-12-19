@@ -6,8 +6,8 @@
 </div>
 {% include 'console/submission_filters.html' %}
 <p class="text-muted">* Current month and year are partial, through {{ snapshot_date }}. Columns count separate activities, not a conversion funnel.</p>
-{% include 'console/submission_activity_card.html' with chart=monthly_charts.created chart_id='submission-monthly-created' title='Created by month (past 18 months)' unit='month' chart_start=monthly_charts.start_date csv_query='export=csv&table=monthly' %}
-{% include 'console/submission_activity_card.html' with chart=monthly_charts.activity chart_id='submission-monthly-activity' title='Project activity by month (past 18 months)' unit='month' chart_start=monthly_charts.start_date csv_query='export=csv&table=monthly' %}
+{% include 'console/submission_activity_card.html' with chart=monthly_charts.created chart_id='submission-monthly-created' title=monthly_created_title unit='month' chart_start=monthly_charts.start_date csv_query=monthly_csv_query %}
+{% include 'console/submission_activity_card.html' with chart=monthly_charts.activity chart_id='submission-monthly-activity' title=monthly_activity_title unit='month' chart_start=monthly_charts.start_date csv_query=monthly_csv_query %}
 {% include 'console/submission_activity_card.html' with chart=yearly_charts.created chart_id='submission-yearly-created' title='Created by year (past 6 years)' unit='year' chart_start=yearly_charts.start_date csv_query='export=csv&table=yearly' %}
 {% include 'console/submission_activity_card.html' with chart=yearly_charts.activity chart_id='submission-yearly-activity' title='Project activity by year (past 6 years)' unit='year' chart_start=yearly_charts.start_date csv_query='export=csv&table=yearly' %}
 {% include 'console/submission_contributors.html' %}
