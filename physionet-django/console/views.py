@@ -51,7 +51,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.redirects.models import Redirect
 from django.db import transaction
 from django.db.models import Count, F, OuterRef, Q, Prefetch, Subquery
-from django.db.models.functions import TruncDate
+from django.db.models.functions import TruncDate, TruncMonth
 from django.forms import Select, Textarea, modelformset_factory, inlineformset_factory
 from django.forms.models import model_to_dict
 from django.http import Http404, HttpResponse, JsonResponse, HttpResponseRedirect, StreamingHttpResponse
@@ -3414,6 +3414,85 @@ def submission_stats(request):
                        'Changes in recorded activity may reflect '
                        'changes in recording practices; these reports do not establish the cause.')},
                   status=200 if form.is_valid() else 400)
+
+
+def get_submission_stats(months):
+    """Return monthly project milestone counts using aggregate queries."""
+    stats = OrderedDict()
+    today = timezone.localdate()
+    current_month_index = today.year * 12 + today.month - 1
+    start_month_index = current_month_index - months + 1
+    end_month_index = current_month_index + 1
+    buckets = {}
+
+    for month_index in range(current_month_index, start_month_index - 1, -1):
+        year, zero_based_month = divmod(month_index, 12)
+        month = zero_based_month + 1
+        month_name = datetime(year, month, 1).strftime('%B')
+        stats.setdefault(year, OrderedDict())[month_name] = [0, 0, 0, 0, 0]
+        buckets[(year, month)] = stats[year][month_name]
+
+    current_timezone = timezone.get_current_timezone()
+
+    def month_boundary(month_index):
+        year, zero_based_month = divmod(month_index, 12)
+        return timezone.make_aware(
+            datetime(year, zero_based_month + 1, 1),
+            current_timezone,
+        )
+
+    window_start = month_boundary(start_month_index)
+    window_end = month_boundary(end_month_index)
+
+    def monthly_counts(queryset, date_field, *group_fields):
+        return (
+            queryset
+            .filter(**{
+                f'{date_field}__gte': window_start,
+                f'{date_field}__lt': window_end,
+            })
+            .annotate(month=TruncMonth(date_field, tzinfo=current_timezone))
+            .values('month', *group_fields)
+            .annotate(count=Count('pk'))
+            .order_by('month', *group_fields)
+        )
+
+    def add_counts(rows, bucket_index):
+        for row in rows:
+            month = row['month']
+            bucket = buckets.get((month.year, month.month))
+            if bucket is not None:
+                bucket[bucket_index] += row['count']
+
+    active_projects = ActiveProject.objects.all()
+    published_projects = PublishedProject.objects.filter(is_legacy=False)
+
+    add_counts(monthly_counts(active_projects, 'creation_datetime'), 0)
+    add_counts(monthly_counts(published_projects, 'creation_datetime'), 0)
+    add_counts(monthly_counts(published_projects, 'publish_datetime'), 3)
+
+    content_types = ContentType.objects.get_for_models(ActiveProject, PublishedProject)
+    edit_logs = EditLog.objects.filter(
+        Q(
+            content_type=content_types[ActiveProject],
+            object_id__in=active_projects.order_by().values('pk'),
+        ) |
+        Q(
+            content_type=content_types[PublishedProject],
+            object_id__in=published_projects.order_by().values('pk'),
+        )
+    )
+
+    for row in monthly_counts(edit_logs, 'submission_datetime', 'is_resubmission'):
+        month = row['month']
+        bucket = buckets.get((month.year, month.month))
+        if bucket is not None:
+            bucket[2 if row['is_resubmission'] else 1] += row['count']
+
+    rejected_logs = edit_logs.filter(decision=0, decision_datetime__isnull=False)
+    add_counts(monthly_counts(rejected_logs, 'decision_datetime'), 4)
+
+    return stats
 
 
 @console_permission_required('project.can_view_stats')

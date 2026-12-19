@@ -6,6 +6,7 @@ import logging
 import os
 from types import SimpleNamespace
 from unittest import mock
+from unittest.mock import patch
 
 
 import requests_mock
@@ -16,12 +17,14 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.sites.models import Site
 from django.core import mail
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.formats import date_format
 from console.forms import CredentialReviewForm
-from console.views import snapshot_files, submission_file_changes
+from console.views import get_submission_stats, snapshot_files, submission_file_changes
 from events.models import EventAgreement
 from notification.models import NotificationType
 from project.fields import SafeHTMLField
@@ -45,6 +48,7 @@ from project.models import (
     UploadAgreement,
     DepositTermsAcceptance,
     DepositTermsVersion,
+    EditLog,
 )
 from project.utility import (
     COPYEDIT_CONTENT_FIELDS,
@@ -346,6 +350,144 @@ class TestSubmissionFileComparison(TestCase):
 
     def test_none_snapshot_has_no_manifest(self):
         self.assertEqual(snapshot_files(None), (None, False))
+
+
+class TestSubmissionStats(TestCase):
+    def setUp(self):
+        self.enterContext(timezone.override('America/New_York'))
+        self.enterContext(patch(
+            'django.utils.timezone.now',
+            return_value=datetime.datetime(2025, 1, 15, 12, tzinfo=datetime.timezone.utc),
+        ))
+        self.client.login(username='admin', password='Tester11!')
+
+    @staticmethod
+    def bucket_count(stats):
+        return sum(len(months) for months in stats.values())
+
+    @staticmethod
+    def current_month_bucket(stats):
+        return next(iter(next(iter(stats.values())).values()))
+
+
+    def test_stats_use_bounded_queries_without_selecting_snapshots(self):
+        ContentType.objects.clear_cache()
+
+        with CaptureQueriesContext(connection) as queries:
+            stats = get_submission_stats(18)
+
+        self.assertEqual(self.bucket_count(stats), 18)
+        self.assertLessEqual(len(queries), 6)
+        sql = ' '.join(query['sql'].lower() for query in queries.captured_queries)
+        self.assertNotIn('metadata_snapshot', sql)
+        self.assertIn('creation_datetime', sql)
+        self.assertIn('submission_datetime', sql)
+        self.assertIn('decision_datetime', sql)
+
+    def test_current_month_submission_and_rejection_are_counted(self):
+        before = self.current_month_bucket(get_submission_stats(1))
+        project = ActiveProject.objects.first()
+        log = EditLog.objects.create(
+            project=project,
+            author_comments='',
+            editor_comments='',
+            decision=0,
+            decision_datetime=timezone.now(),
+        )
+        EditLog.objects.filter(pk=log.pk).update(submission_datetime=timezone.now())
+
+        after = self.current_month_bucket(get_submission_stats(1))
+
+        self.assertEqual(after[1], before[1] + 1)
+        self.assertEqual(after[4], before[4] + 1)
+
+    def assert_monthly_increases(self, before, after, december, january):
+        self.assertEqual(list(after), [2025, 2024])
+        self.assertEqual(list(after[2025]), ['January'])
+        self.assertEqual(list(after[2024]), ['December'])
+        for year, month, expected in (
+            (2024, 'December', december),
+            (2025, 'January', january),
+        ):
+            self.assertEqual(
+                [new - old for new, old in zip(after[year][month], before[year][month])],
+                expected,
+            )
+
+    def test_window_boundaries_for_all_columns(self):
+        window_start = timezone.make_aware(datetime.datetime(2024, 12, 1))
+        window_end = timezone.make_aware(datetime.datetime(2025, 2, 1))
+        before_start = window_start - datetime.timedelta(microseconds=1)
+        active = ActiveProject.objects.first()
+        published = PublishedProject.objects.filter(is_legacy=False).first()
+
+        # Columns: created, submitted, resubmitted, published, rejected.
+        counts = [2, 1, 1, 1, 2]
+        zero = [0, 0, 0, 0, 0]
+        for timestamp, december, january in (
+            (before_start, zero, zero),
+            (window_start, counts, zero),
+            (window_end - datetime.timedelta(microseconds=1), zero, counts),
+            (window_end, zero, zero),
+        ):
+            with self.subTest(timestamp=timestamp):
+                ActiveProject.objects.filter(pk=active.pk).update(creation_datetime=before_start)
+                PublishedProject.objects.filter(pk=published.pk).update(
+                    creation_datetime=before_start, publish_datetime=before_start,
+                )
+                before = get_submission_stats(2)
+
+                ActiveProject.objects.filter(pk=active.pk).update(creation_datetime=timestamp)
+                PublishedProject.objects.filter(pk=published.pk).update(
+                    creation_datetime=timestamp, publish_datetime=timestamp,
+                )
+                for project, is_resubmission in ((active, False), (published, True)):
+                    log = EditLog.objects.create(
+                        project=project,
+                        is_resubmission=is_resubmission,
+                        decision=0,
+                        decision_datetime=timestamp,
+                        editor_comments='',
+                    )
+                    # submission_datetime uses auto_now_add.
+                    EditLog.objects.filter(pk=log.pk).update(submission_datetime=timestamp)
+
+                self.assert_monthly_increases(before, get_submission_stats(2), december, january)
+
+    def test_columns_use_each_milestone_date_and_local_month(self):
+        before_window = timezone.make_aware(datetime.datetime(2024, 11, 15))
+        # January in UTC, but still December in the reporting timezone.
+        december = datetime.datetime(2025, 1, 1, 2, tzinfo=datetime.timezone.utc)
+        january = timezone.make_aware(datetime.datetime(2025, 1, 10))
+        active = ActiveProject.objects.first()
+        published = PublishedProject.objects.filter(is_legacy=False).first()
+        ActiveProject.objects.filter(pk=active.pk).update(creation_datetime=before_window)
+        PublishedProject.objects.filter(pk=published.pk).update(
+            creation_datetime=before_window, publish_datetime=before_window,
+        )
+        before = get_submission_stats(2)
+
+        PublishedProject.objects.filter(pk=published.pk).update(publish_datetime=december)
+        for project, submitted, is_resubmission, decision, decided in (
+            (active, before_window, False, 0, january),
+            (published, december, False, 2, january),
+            (active, january, True, 1, january),
+            (published, january, True, None, None),
+        ):
+            log = EditLog.objects.create(
+                project=project,
+                is_resubmission=is_resubmission,
+                decision=decision,
+                decision_datetime=decided,
+                editor_comments='',
+            )
+            EditLog.objects.filter(pk=log.pk).update(submission_datetime=submitted)
+
+        self.assert_monthly_increases(
+            before, get_submission_stats(2),
+            december=[0, 1, 0, 1, 0],
+            january=[0, 0, 2, 0, 1],
+        )
 
 
 @override_settings(BLOCKED_REGIONS={'CN'})
