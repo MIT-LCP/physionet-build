@@ -356,6 +356,50 @@ def paginate(request, to_paginate, maximum):
     return paginated
 
 
+class QuerySetChain:
+    """
+    Several querysets listed one after another, which a Paginator can count
+    and slice without loading every row.
+
+    Slicing queries only the querysets that the slice covers, with LIMIT and
+    OFFSET, so a page costs the same however long the querysets are.  Use it
+    instead of list(chain(...)) for long lists that are paginated.
+    """
+    def __init__(self, *querysets):
+        self.querysets = querysets
+        self._counts = None
+
+    def _get_counts(self):
+        if self._counts is None:
+            self._counts = [queryset.count() for queryset in self.querysets]
+        return self._counts
+
+    def count(self):
+        return sum(self._get_counts())
+
+    def __len__(self):
+        return self.count()
+
+    def __getitem__(self, index):
+        if isinstance(index, int):
+            if index < 0:
+                index += self.count()
+            items = self[index:index + 1] if index >= 0 else []
+            if not items:
+                raise IndexError('QuerySetChain index out of range')
+            return items[0]
+        start, stop, step = index.indices(self.count())
+        if step != 1:
+            raise ValueError('QuerySetChain does not support slice steps')
+        items = []
+        for queryset, count in zip(self.querysets, self._get_counts()):
+            if start < count and stop > 0:
+                items.extend(queryset[max(start, 0):min(stop, count)])
+            start -= count
+            stop -= count
+        return items
+
+
 def validate_pdf_file_type(pdf_file) -> bool:
     """
     Function to validate a pdf file.

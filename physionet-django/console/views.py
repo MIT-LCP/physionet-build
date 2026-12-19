@@ -3,7 +3,6 @@ import logging
 import os
 from collections import OrderedDict
 from datetime import datetime
-from itertools import chain
 from urllib.parse import urlencode
 
 import notification.utility as notification
@@ -68,7 +67,7 @@ from html2text import html2text
 from notification.models import News
 from physionet.forms import set_saved_fields_cookie
 from physionet.middleware.maintenance import ServiceUnavailable
-from physionet.utility import paginate
+from physionet.utility import QuerySetChain, paginate
 from physionet.models import FrontPageButton, Section, StaticPage
 from project import forms as project_forms
 from project.models import (
@@ -2584,6 +2583,58 @@ def view_credential_application(request, application_slug):
                    'form': form, 'CredentialApplication': CredentialApplication})
 
 
+# Search results show at most this many applications, as the pagination
+# links of the full lists don't apply to them
+CREDENTIAL_SEARCH_LIMIT = 50
+
+
+def _credential_application_lists(search=None):
+    """
+    The successful (including legacy), unsuccessful and pending credential
+    applications, newest first, optionally limited to users whose username,
+    name or email contains `search`.
+
+    Returns querysets (a QuerySetChain for successful applications), so that
+    pagination and search results load only the rows they show.
+    """
+    legacy_apps = (LegacyCredential.objects
+                   .filter(migrated=True, migrated_user__is_credentialed=True)
+                   .order_by('-migration_date')
+                   .select_related('migrated_user__profile'))
+
+    successful_apps = (CredentialApplication.objects
+                       .filter(status=CredentialApplication.Status.ACCEPTED)
+                       .order_by('-decision_datetime')
+                       .select_related('user__profile', 'responder__profile'))
+
+    unsuccessful_apps = (CredentialApplication.objects
+                         .filter(status__in=[CredentialApplication.Status.REJECTED,
+                                             CredentialApplication.Status.WITHDRAWN,
+                                             CredentialApplication.Status.REVOKED])
+                         .order_by('-decision_datetime')
+                         .select_related('user__profile', 'responder'))
+
+    pending_apps = (CredentialApplication.objects
+                    .filter(status=CredentialApplication.Status.PENDING)
+                    .order_by('-application_datetime')
+                    .select_related('user__profile', 'credential_review'))
+
+    if search:
+        def matches(prefix):
+            return (Q(**{f'{prefix}username__icontains': search})
+                    | Q(**{f'{prefix}profile__first_names__icontains': search})
+                    | Q(**{f'{prefix}profile__last_name__icontains': search})
+                    | Q(**{f'{prefix}email__icontains': search}))
+
+        legacy_apps = legacy_apps.filter(matches('migrated_user__'))
+        successful_apps = successful_apps.filter(matches('user__'))
+        unsuccessful_apps = unsuccessful_apps.filter(matches('user__'))
+        pending_apps = pending_apps.filter(matches('user__'))
+
+    # Legacy credentials are listed after the current applications
+    return QuerySetChain(successful_apps, legacy_apps), unsuccessful_apps, pending_apps
+
+
 @console_permission_required('user.change_credentialapplication')
 def credential_applications(request, status):
     """
@@ -2611,49 +2662,11 @@ def credential_applications(request, status):
                 c_application.status = CredentialApplication.Status.PENDING
                 c_application.save()
         elif "search" in request.POST:
-            (all_successful_apps, unsuccessful_apps,
-                pending_apps) = search_credential_applications(request)
-            if status == 'successful':
-                return render(request, 'console/credential_successful_user_list.html',
-                              {'applications': all_successful_apps,
-                               'u_applications': unsuccessful_apps,
-                               'p_applications': pending_apps})
-            elif status == 'unsuccessful':
-                return render(request, 'console/credential_unsuccessful_user_list.html',
-                              {'applications': all_successful_apps,
-                               'u_applications': unsuccessful_apps,
-                               'p_applications': pending_apps})
-            elif status == 'pending':
-                return render(request, 'console/credential_pending_user_list.html',
-                              {'applications': all_successful_apps,
-                               'u_applications': unsuccessful_apps,
-                               'p_applications': pending_apps})
+            return search_credential_applications(request, status)
 
-    legacy_apps = (LegacyCredential.objects.filter(migrated=True,
-                                                   migrated_user__is_credentialed=True)
-                   .order_by('-migration_date')
-                   .select_related('migrated_user__profile'))
+    successful_apps, unsuccessful_apps, pending_apps = _credential_application_lists()
 
-    successful_apps = (CredentialApplication.objects.filter(
-        status=CredentialApplication.Status.ACCEPTED).
-                       order_by('-decision_datetime')
-                       .select_related('user__profile', 'responder__profile'))
-
-    unsuccessful_apps = CredentialApplication.objects.filter(
-        status__in=[CredentialApplication.Status.REJECTED,
-                    CredentialApplication.Status.WITHDRAWN,
-                    CredentialApplication.Status.REVOKED]
-    ).order_by('-decision_datetime').select_related('user__profile', 'responder')
-
-    pending_apps = (CredentialApplication.objects.filter(
-        status=CredentialApplication.Status.PENDING)
-                    .order_by('-application_datetime')
-                    .select_related('user__profile', 'credential_review'))
-
-    # Merge legacy applications and new applications
-    all_successful_apps = list(chain(successful_apps, legacy_apps))
-
-    all_successful_apps = paginate(request, all_successful_apps, 50)
+    all_successful_apps = paginate(request, successful_apps, 50)
     unsuccessful_apps = paginate(request, unsuccessful_apps, 50)
     pending_apps = paginate(request, pending_apps, 50)
 
@@ -2664,55 +2677,40 @@ def credential_applications(request, status):
 
 
 @console_permission_required('user.change_credentialapplication')
-def search_credential_applications(request):
+def search_credential_applications(request, status):
     """
-    Search past credentialing applications.
+    Search past credentialing applications, and render the list of the
+    selected status.
+
+    An empty search shows the first page of the list. Otherwise at most
+    CREDENTIAL_SEARCH_LIMIT matching applications are shown.
 
     Args:
         request (obj): Django WSGIRequest object.
+        status (str): 'successful', 'unsuccessful' or 'pending'.
     """
-    if request.POST:
-        search_field = request.POST.get('search', '')
-        pending_status = CredentialApplication.Status.PENDING
-        accepted_status = CredentialApplication.Status.ACCEPTED
-        rejected_status = CredentialApplication.Status.REJECTED
-        withdrawn_status = CredentialApplication.Status.WITHDRAWN
+    templates = {
+        'successful': ('console/credential_successful_user_list.html', 'applications', 0),
+        'unsuccessful': ('console/credential_unsuccessful_user_list.html', 'u_applications', 1),
+        'pending': ('console/credential_pending_user_list.html', 'p_applications', 2),
+    }
+    if status not in templates:
+        raise Http404()
+    template, context_name, index = templates[status]
 
-        legacy_apps = (LegacyCredential.objects.filter(
-            Q(migrated=True)
-            & Q(migrated_user__is_credentialed=True)
-            & (Q(migrated_user__username__icontains=search_field)
-               | Q(migrated_user__profile__first_names__icontains=search_field)
-               | Q(migrated_user__profile__last_name__icontains=search_field)
-               | Q(migrated_user__email__icontains=search_field))).order_by('-migration_date'))
-
-        successful_apps = CredentialApplication.objects.filter(
-            Q(status=accepted_status) & (Q(user__username__icontains=search_field)
-                                         | Q(user__profile__first_names__icontains=search_field)
-                           | Q(user__profile__last_name__icontains=search_field)
-                           | Q(user__email__icontains=search_field))).order_by('-application_datetime')
-
-        unsuccessful_apps = CredentialApplication.objects.filter(
-            Q(status__in=[rejected_status, withdrawn_status])
-            & (Q(user__username__icontains=search_field) | Q(user__profile__first_names__icontains=search_field)
-                                    | Q(user__profile__last_name__icontains=search_field)
-                                    | Q(user__email__icontains=search_field))).order_by('-application_datetime')
-
-        pending_apps = CredentialApplication.objects.filter(
-            Q(status=pending_status) & (Q(user__username__icontains=search_field)
-                                        | Q(user__profile__first_names__icontains=search_field)
-                           | Q(user__profile__last_name__icontains=search_field)
-                           | Q(user__email__icontains=search_field))).order_by('-application_datetime')
-
-        # Merge legacy applications with new applications
-        all_successful_apps = list(chain(successful_apps, legacy_apps))
-
-        if len(search_field) == 0:
-            all_successful_apps = paginate(request, all_successful_apps, 50)
-            unsuccessful_apps = paginate(request, unsuccessful_apps, 50)
-            pending_apps = paginate(request, pending_apps, 50)
-
-        return all_successful_apps, unsuccessful_apps, pending_apps
+    search_field = request.POST.get('search', '').strip()
+    applications = _credential_application_lists(search_field)[index]
+    context = {}
+    if search_field:
+        # One more than the limit shows whether there are more matches
+        matches = list(applications[:CREDENTIAL_SEARCH_LIMIT + 1])
+        context['search_limit'] = CREDENTIAL_SEARCH_LIMIT
+        context['search_truncated'] = len(matches) > CREDENTIAL_SEARCH_LIMIT
+        applications = matches[:CREDENTIAL_SEARCH_LIMIT]
+    else:
+        applications = paginate(request, applications, 50)
+    context[context_name] = applications
+    return render(request, template, context)
 
 
 @console_permission_required('user.change_credentialapplication')
