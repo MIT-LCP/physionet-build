@@ -1,7 +1,7 @@
 import csv
 import logging
 import os
-from collections import OrderedDict
+from collections import OrderedDict, namedtuple
 from datetime import datetime
 from itertools import chain
 from urllib.parse import urlencode
@@ -51,7 +51,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.redirects.models import Redirect
 from django.db import transaction
 from django.db.models import Count, F, OuterRef, Q, Prefetch, Subquery
-from django.db.models.functions import TruncDate
+from django.db.models.functions import TruncDate, TruncMonth
 from django.forms import Select, Textarea, modelformset_factory, inlineformset_factory
 from django.forms.models import model_to_dict
 from django.http import Http404, HttpResponse, JsonResponse, HttpResponseRedirect, StreamingHttpResponse
@@ -3269,77 +3269,18 @@ def submission_stats(request):
     if request.GET.get('export') == 'csv' and export_table not in ('monthly', 'yearly'):
         raise Http404('Unknown statistics table')
 
-    stats = OrderedDict()
-    monthly_periods = {}
+    # Bound with the default, so links without a months value (such as the
+    # contributor exports) still get the default window rather than an error
+    period_form = forms.SubmissionStatsPeriodForm(
+        {'months': request.GET.get('months', forms.SubmissionStatsPeriodForm.DEFAULT_MONTHS)})
+    if period_form.is_valid():
+        months = period_form.cleaned_data['months']
+    else:
+        months = forms.SubmissionStatsPeriodForm.DEFAULT_MONTHS
+
     todays_date = timezone.localdate()
-    all_projects = [PublishedProject.objects.filter(is_legacy=False), ActiveProject.objects.all()]
-    cur_year = todays_date.year
-    cur_month = todays_date.month
-
-    # Get last 18 months and initialize all counts to zero
-    for i in range(0, 18):
-        if cur_year not in stats:
-            stats[cur_year] = OrderedDict()
-        month = datetime(cur_year, cur_month, 1).strftime("%B")
-        stats[cur_year][month] = [0, 0, 0, 0, 0]
-        monthly_periods[(cur_year, month)] = f'{cur_year:04d}-{cur_month:02d}'
-        cur_month -= 1
-        if cur_month == 0:
-            cur_month = 12
-            cur_year -= 1
-
-    # Initialize yearly counts for the last 6 years:
-    # [created, submitted, resubmitted, published, rejected]
-    yearly_stats = OrderedDict()
-    for y in range(todays_date.year, todays_date.year - 6, -1):
-        yearly_stats[y] = [0, 0, 0, 0, 0]
-
-    # Get all active and published projects and store their milestone datetimes
-    for project_set in all_projects:
-
-        # Get times when projects were created
-        for project in project_set:
-            created = timezone.localtime(project.creation_datetime)
-            create_yr = created.year
-            create_mo = created.strftime("%B")
-            if create_yr in stats and create_mo in stats[create_yr]:
-                stats[create_yr][create_mo][0] += 1
-            if create_yr in yearly_stats:
-                yearly_stats[create_yr][0] += 1
-
-            # Get times when projects were submitted and count unique submissions vs. resubmissions
-            edit_logs = project.edit_log_history()
-            for log in edit_logs:
-                submitted = timezone.localtime(log.submission_datetime)
-                sub_date_yr = submitted.year
-                sub_date_mo = submitted.strftime("%B")
-                idx = 2 if log.is_resubmission else 1
-                if sub_date_yr in stats and sub_date_mo in stats[sub_date_yr]:
-                    stats[sub_date_yr][sub_date_mo][idx] += 1
-                if sub_date_yr in yearly_stats:
-                    yearly_stats[sub_date_yr][idx] += 1
-
-                # Get times when projects were rejected, if applicable
-                if log.decision == 0 and log.decision_datetime:
-                    decided = timezone.localtime(log.decision_datetime)
-                    reject_yr = decided.year
-                    reject_mo = decided.strftime("%B")
-                    if reject_yr in stats and reject_mo in stats[reject_yr]:
-                        stats[reject_yr][reject_mo][4] += 1
-                    if reject_yr in yearly_stats:
-                        yearly_stats[reject_yr][4] += 1
-
-            # Get times when projects were published, if applicable
-            try:
-                published = timezone.localtime(project.publish_datetime)
-                pub_yr = published.year
-                pub_mo = published.strftime("%B")
-                if pub_yr in stats and pub_mo in stats[pub_yr]:
-                    stats[pub_yr][pub_mo][3] += 1
-                if pub_yr in yearly_stats:
-                    yearly_stats[pub_yr][3] += 1
-            except AttributeError:
-                pass
+    submission = get_submission_stats(months)
+    stats, monthly_periods, yearly_stats = submission.monthly, submission.monthly_periods, submission.yearly
 
     if request.GET.get('export') == 'csv':
         headers = ['Year', 'Created', 'Submitted', 'Resubmitted', 'Published', 'Rejected']
@@ -3354,7 +3295,7 @@ def submission_stats(request):
             ['Period (YYYY-MM)', headers[0], 'Month', *headers[1:], 'Period coverage'],
             ([monthly_periods[(year, month)], year, month, *values,
               'Partial month' if monthly_periods[(year, month)] == todays_date.strftime('%Y-%m') else 'Full month']
-             for year, months in reversed(stats.items()) for month, values in reversed(months.items())),
+             for year, by_month in reversed(stats.items()) for month, values in reversed(by_month.items())),
         )
 
     def activity_charts(rows, partial, unit):
@@ -3375,11 +3316,12 @@ def submission_stats(request):
                 'start_date': labels[0] + ('-01' if unit == 'month' else '-01-01')}
 
     monthly_rows = [[monthly_periods[(year, month)], *values]
-                    for year, months in reversed(stats.items()) for month, values in reversed(months.items())]
+                    for year, by_month in reversed(stats.items()) for month, values in reversed(by_month.items())]
     yearly_rows = [[str(year), *values] for year, values in sorted(yearly_stats.items())]
     monthly_charts = activity_charts(monthly_rows, [row[0] == todays_date.strftime('%Y-%m') for row in monthly_rows],
                                      'month')
     yearly_charts = activity_charts(yearly_rows, [row[0] == str(todays_date.year) for row in yearly_rows], 'year')
+    monthly_window = f"past {months} month{'s' if months != 1 else ''}"
 
     form = UsageDateForm({'start_date': todays_date.replace(month=1, day=1),
                           'end_date': todays_date, **request.GET.dict()})
@@ -3398,7 +3340,12 @@ def submission_stats(request):
 
     return render(request, 'console/submission_stats.html',
                   {'submenu': 'submission', 'stats': stats, 'yearly_stats': yearly_stats,
-                   'form': form, 'sections': sections, 'contributor_definition': CONTRIBUTOR_DEFINITION,
+                   'form': form, 'period_form': period_form, 'months': months,
+                   'monthly_created_title': f'Created by month ({monthly_window})',
+                   'monthly_activity_title': f'Project activity by month ({monthly_window})',
+                   'monthly_csv_query': urlencode({'export': 'csv', 'table': 'monthly', **(
+                       {'months': months} if months != forms.SubmissionStatsPeriodForm.DEFAULT_MONTHS else {})}),
+                   'sections': sections, 'contributor_definition': CONTRIBUTOR_DEFINITION,
                    'snapshot_date': todays_date, 'current_month': todays_date.strftime('%B'),
                    'monthly_charts': monthly_charts, 'yearly_charts': yearly_charts,
                    'submission_definition': (
@@ -3413,7 +3360,105 @@ def submission_stats(request):
                        'Legacy published projects are excluded from this report. '
                        'Changes in recorded activity may reflect '
                        'changes in recording practices; these reports do not establish the cause.')},
-                  status=200 if form.is_valid() else 400)
+                  status=200 if form.is_valid() and period_form.is_valid() else 400)
+
+
+SubmissionStats = namedtuple('SubmissionStats', ['monthly', 'monthly_periods', 'yearly'])
+
+
+def get_submission_stats(months, years=6):
+    """
+    Count project milestones with aggregate queries, in the site time zone.
+
+    Counts are [created, submitted, resubmitted, published, rejected].
+    Returns a SubmissionStats of:
+        monthly: {year: {month name: counts}} for the past `months` months,
+            newest first.
+        monthly_periods: the 'YYYY-MM' label of each (year, month name).
+        yearly: {year: counts} for the past `years` calendar years, newest
+            first.
+    """
+    today = timezone.localdate()
+    current_month_index = today.year * 12 + today.month - 1
+    start_month_index = current_month_index - months + 1
+    first_year = today.year - years + 1
+
+    stats = OrderedDict()
+    monthly_periods = {}
+    buckets = {}
+    for month_index in range(current_month_index, start_month_index - 1, -1):
+        year, zero_based_month = divmod(month_index, 12)
+        month = zero_based_month + 1
+        month_name = datetime(year, month, 1).strftime('%B')
+        stats.setdefault(year, OrderedDict())[month_name] = [0, 0, 0, 0, 0]
+        monthly_periods[(year, month_name)] = f'{year:04d}-{month:02d}'
+        buckets[(year, month)] = stats[year][month_name]
+    yearly_stats = OrderedDict((year, [0, 0, 0, 0, 0]) for year in range(today.year, first_year - 1, -1))
+
+    current_timezone = timezone.get_current_timezone()
+
+    def month_boundary(month_index):
+        year, zero_based_month = divmod(month_index, 12)
+        return timezone.make_aware(
+            datetime(year, zero_based_month + 1, 1),
+            current_timezone,
+        )
+
+    # One window covers both tables: from the earlier of the monthly window
+    # and January of the first year, to the end of the current month
+    window_start = month_boundary(min(start_month_index, first_year * 12))
+    window_end = month_boundary(current_month_index + 1)
+
+    def monthly_counts(queryset, date_field, *group_fields):
+        return (
+            queryset
+            .filter(**{
+                f'{date_field}__gte': window_start,
+                f'{date_field}__lt': window_end,
+            })
+            .annotate(month=TruncMonth(date_field, tzinfo=current_timezone))
+            .values('month', *group_fields)
+            .annotate(count=Count('pk'))
+            .order_by('month', *group_fields)
+        )
+
+    def add_count(month, index, count):
+        bucket = buckets.get((month.year, month.month))
+        if bucket is not None:
+            bucket[index] += count
+        if month.year in yearly_stats:
+            yearly_stats[month.year][index] += count
+
+    def add_counts(rows, index):
+        for row in rows:
+            add_count(row['month'], index, row['count'])
+
+    active_projects = ActiveProject.objects.all()
+    published_projects = PublishedProject.objects.filter(is_legacy=False)
+
+    add_counts(monthly_counts(active_projects, 'creation_datetime'), 0)
+    add_counts(monthly_counts(published_projects, 'creation_datetime'), 0)
+    add_counts(monthly_counts(published_projects, 'publish_datetime'), 3)
+
+    content_types = ContentType.objects.get_for_models(ActiveProject, PublishedProject)
+    edit_logs = EditLog.objects.filter(
+        Q(
+            content_type=content_types[ActiveProject],
+            object_id__in=active_projects.order_by().values('pk'),
+        )
+        | Q(
+            content_type=content_types[PublishedProject],
+            object_id__in=published_projects.order_by().values('pk'),
+        )
+    )
+
+    for row in monthly_counts(edit_logs, 'submission_datetime', 'is_resubmission'):
+        add_count(row['month'], 2 if row['is_resubmission'] else 1, row['count'])
+
+    rejected_logs = edit_logs.filter(decision=0, decision_datetime__isnull=False)
+    add_counts(monthly_counts(rejected_logs, 'decision_datetime'), 4)
+
+    return SubmissionStats(stats, monthly_periods, yearly_stats)
 
 
 @console_permission_required('project.can_view_stats')
