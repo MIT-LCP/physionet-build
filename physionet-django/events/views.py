@@ -204,6 +204,9 @@ def event_home(request):
         event.can_manage = event.host_id == user.id or any(
             cohost.user_id == user.id for cohost in event.cohosts
         )
+        event.is_participant = any(
+            participant.user_id == user.id for participant in event.participants.all()
+        )
         if event.end_date >= today:
             event.has_started = event.start_date <= today
             events_active.append(event)
@@ -216,6 +219,9 @@ def event_home(request):
             for application in applications
             if application.status == EventApplication.EventApplicationStatus.WAITLISTED
         ]
+        event.is_waitlisted = any(
+            application.user_id == user.id for application in pending_applications
+        )
         rejected_applications = [
             application
             for application in applications

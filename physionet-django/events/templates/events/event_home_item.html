@@ -14,9 +14,9 @@
       <span class="badge badge-pink">Host</span>
     {% elif can_manage %}
       <span class="badge badge-pink">Co-host</span>
-    {% elif user|is_participant:event %}
+    {% elif event.is_participant %}
       <span class="badge badge-light"><i class="fa fa-check" aria-hidden="true"></i> Registered</span>
-    {% elif user|is_on_waiting_list:event %}
+    {% elif event.is_waitlisted %}
       <span class="badge badge-warning">Awaiting approval</span>
     {% endif %}
   </div>
