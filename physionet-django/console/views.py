@@ -130,6 +130,7 @@ from user.citi_training_module import parse_completions_xml, parse_member_profil
 from user.enums import TrainingStatus
 from console import forms, utility, services
 from console.forms import ProjectFilterForm, UserFilterForm
+from project.cloud import staging as aws_staging
 from project.cloud.gcp import (
     add_email_bucket_access,
     bucket_info,
@@ -1342,7 +1343,7 @@ def publish_submission(request, project_slug, *args, **kwargs):
         publish_form = forms.PublishForm(project=project, data=request.POST)
         if project.is_publishable() and publish_form.is_valid():
 
-            project.georestricted = publish_form.cleaned_data['georestricted']
+            project.georestricted = publish_form.cleaned_data['georestricted'] == 'True'
             project.save(update_fields=['georestricted'])
 
             if project.is_new_version:
@@ -1352,15 +1353,31 @@ def publish_submission(request, project_slug, *args, **kwargs):
             make_zip = int(publish_form.cleaned_data['make_zip'])
             publish_datetime = publish_form.cleaned_data['publish_datetime']
 
+            # The files must be in AWS before the project is published,
+            # so unless they already are, copy them and publish once the
+            # copy is complete
+            copy_to_aws = aws_staging.aws_staging_required(project) and not (
+                publish_datetime is None and aws_staging.aws_staging_ready(project, slug))
+            if copy_to_aws:
+                aws_staging.start_aws_staging(project, slug)
+                if publish_datetime is None:
+                    project.schedule_publication(timezone.now(), slug=slug, make_zip=make_zip)
+                    messages.success(
+                        request,
+                        'The project files are being copied to AWS. The project will be '
+                        'published as soon as the copy is complete.')
+                    return redirect('publish_submission', project_slug=project.slug)
+
             if publish_datetime:
                 project.schedule_publication(publish_datetime, slug=slug, make_zip=make_zip)
                 notification.scheduled_publish_notify(
                     request, project, publish_datetime, slug=slug or project.slug)
                 messages.success(
                     request,
-                    'The project will be published at {} ({}).'.format(
+                    'The project will be published at {} ({}){}.'.format(
                         date_format(timezone.localtime(publish_datetime), 'DATETIME_FORMAT'),
-                        timezone.get_current_timezone_name()))
+                        timezone.get_current_timezone_name(),
+                        ', once its files have been copied to AWS' if copy_to_aws else ''))
                 return redirect('publish_submission', project_slug=project.slug)
 
             published_project = utility.publish_active_project(
@@ -1377,6 +1394,9 @@ def publish_submission(request, project_slug, *args, **kwargs):
         publish_form = forms.PublishForm(project=project)
     tasks = [task for task, read_only in get_associated_tasks(project)]
 
+    staging_required = aws_staging.aws_staging_required(project)
+    staging = aws_staging.current_aws_staging(project) if staging_required else None
+
     return render(request,
                   'console/publish_submission.html',
                   {**submission_info_card_params(
@@ -1390,6 +1410,13 @@ def publish_submission(request, project_slug, *args, **kwargs):
                    ),
                    'publishable': publishable,
                    'tasks': tasks,
+                   'aws_staging_required': staging_required,
+                   'aws_staging': staging,
+                   'aws_staging_current': (
+                       staging is not None and aws_staging.staging_is_current(staging, project, staging.slug)),
+                   'scheduled_publish_due': (
+                       project.scheduled_publish_datetime is not None
+                       and project.scheduled_publish_datetime <= timezone.now()),
                    'copyedit_logs': copyedit_logs,
                    'publish_form': publish_form,
                    'max_slug_length': MAX_PROJECT_SLUG_LENGTH,

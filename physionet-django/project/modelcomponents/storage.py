@@ -2,6 +2,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.conf import settings
 from project.modelcomponents.generic import BaseInvitation
+from project.validators import MAX_PROJECT_SLUG_LENGTH
 
 class StorageRequest(BaseInvitation):
     """
@@ -94,6 +95,65 @@ class AWS(models.Model):
 
     def __str__(self):
         return f"AWS instance for project: {self.project.slug}"
+
+
+class AWSStaging(models.Model):
+    """
+    A copy of an active project's files in S3, made before publication.
+
+    The files are uploaded to the location the published project will
+    use (bucket_name, then slug/version/), while nobody outside the
+    team can read them: access points for private buckets are only
+    created at publication, and the open bucket's policy denies reads
+    of every location that has an AWSStaging row (see
+    project.cloud.s3.create_open_bucket_policy). The row is deleted
+    when the project is published, or once the files have been deleted
+    (status REMOVING), so that a location is never opened while
+    unpublished files are in it.
+
+    project is cleared rather than the row deleted if the active
+    project is deleted, so that the files stay closed.
+    """
+    class Status(models.IntegerChoices):
+        UPLOADING = 0, 'Uploading'
+        READY = 1, 'Ready'
+        FAILED = 2, 'Failed'
+        REMOVING = 3, 'Removing'
+
+    project = models.ForeignKey(
+        'project.ActiveProject', related_name='aws_stagings', null=True,
+        on_delete=models.SET_NULL)
+    bucket_name = models.CharField(max_length=150)
+    slug = models.CharField(max_length=MAX_PROJECT_SLUG_LENGTH)
+    version = models.CharField(max_length=15)
+    is_private = models.BooleanField()
+    status = models.PositiveSmallIntegerField(choices=Status.choices, default=Status.UPLOADING)
+    # SHA-256 digest of the project's SHA256SUMS.txt when the upload
+    # started, to tell whether the files have changed since
+    checksums_digest = models.CharField(max_length=64, blank=True, default='')
+    error = models.TextField(blank=True, default='')
+    creation_datetime = models.DateTimeField(auto_now_add=True)
+    finished_datetime = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [
+            # A project has at most one copy that is not being removed
+            models.UniqueConstraint(
+                fields=['project'],
+                condition=~models.Q(status=3),
+                name='unique_current_aws_staging',
+            ),
+        ]
+
+    def prefix(self):
+        return f'{self.slug}/{self.version}/'
+
+    def s3_uri(self):
+        return f's3://{self.bucket_name}/{self.prefix()}'
+
+    def __str__(self):
+        return self.s3_uri()
 
 
 class AWSAccessPoint(models.Model):

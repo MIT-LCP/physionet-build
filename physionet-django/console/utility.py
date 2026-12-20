@@ -381,12 +381,33 @@ def publish_active_project(project, slug=None, make_zip=True, actor=None, reques
     when a scheduled publication runs in the background (in which case
     request is None.)
 
+    If the project's files must be copied to AWS before publication
+    (see project.cloud.staging), the copy must be ready; access to it
+    is opened once the project is published.
+
     Returns the new PublishedProject.
     """
     # Imported here to avoid circular imports
     import notification.utility as notification
+    from project.cloud import staging as aws_staging
+
+    # When S3 is configured, a project is only published once its files
+    # have been copied there
+    staging = None
+    if aws_staging.aws_staging_required(project):
+        staging = aws_staging.aws_staging_ready(project, slug)
+        if staging is None:
+            raise Exception('The project files have not been copied to AWS')
 
     published_project = project.publish(slug=slug, make_zip=make_zip)
+
+    if staging is not None:
+        try:
+            aws_staging.release_aws_staging(published_project, staging)
+        except Exception:
+            # The project is published, but its files in AWS are still
+            # closed; uploading them from the management page opens them
+            LOGGER.exception('Unable to open access to the AWS copy of %s', published_project)
 
     notification.publish_notify(request, published_project, actor=actor)
 

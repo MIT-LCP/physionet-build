@@ -22,7 +22,7 @@ from botocore.exceptions import (
 from django.conf import settings
 from django.db import transaction
 from project.authorization.access import can_view_project_files
-from project.models import PublishedProject, AWS, AccessPolicy, AWSAccessPoint, AWSAccessPointUser
+from project.models import PublishedProject, AWS, AccessPolicy, AWSAccessPoint, AWSAccessPointUser, AWSStaging
 from user.models import (
     User,
     CloudInformation
@@ -648,7 +648,7 @@ def put_bucket_logging(s3, bucket_name, target_bucket, target_prefix):
     s3.put_bucket_logging(Bucket=bucket_name, BucketLoggingStatus=logging_config)
 
 
-def send_files_to_s3(folder_path, s3_prefix, bucket_name, project):
+def send_files_to_s3(folder_path, s3_prefix, bucket_name, project, *, include_zip=True):
     """
     Upload files from a local folder to an AWS S3 bucket with
     a specified prefix.
@@ -667,6 +667,9 @@ def send_files_to_s3(folder_path, s3_prefix, bucket_name, project):
         where files will be stored.
         bucket_name (str): The name of the AWS S3 bucket where
         files will be uploaded.
+        include_zip (bool): Whether to upload the project's ZIP file
+        too, if it has one.  folder_path may be None to upload only
+        the ZIP file.
 
     Raises:
         ValueError: If AWS_PROFILE is undefined.
@@ -700,7 +703,7 @@ def send_files_to_s3(folder_path, s3_prefix, bucket_name, project):
             upload_s3 = s3
             send_file_to_s3(upload_s3, bucket_name, key, file_path, existing_file)
 
-    for root, subdirs, files in os.walk(folder_path):
+    for root, subdirs, files in os.walk(folder_path) if folder_path is not None else ():
         subdirs.sort()
         files.sort()
 
@@ -724,7 +727,7 @@ def send_files_to_s3(folder_path, s3_prefix, bucket_name, project):
             upload(s3_key, local_file_path, existing_files.get(s3_key))
 
     # If project has a ZIP file, upload it as well
-    if project.compressed_storage_size:
+    if include_zip and project.compressed_storage_size:
         zip_name = project.zip_name(legacy=False)
         zip_file_path = project.zip_name(full=True)
         if project.access_policy == AccessPolicy.OPEN:
@@ -907,10 +910,73 @@ def create_open_bucket_policy(bucket_name):
         ],
     }
 
+    # Files copied to the bucket ahead of publication must not be
+    # readable until the project is published (see AWSStaging).
+    staged_resources = staged_object_resources(bucket_name)
+    if staged_resources:
+        bucket_policy["Statement"].append({
+            "Sid": STAGED_FILES_POLICY_SID,
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:GetObject*",
+            "Resource": staged_resources,
+        })
+
     # Convert the policy from JSON dict to string
     bucket_policy_str = json.dumps(bucket_policy)
 
     return bucket_policy_str
+
+
+# Sid of the open bucket policy statement that denies reads of files
+# copied to the bucket ahead of publication
+STAGED_FILES_POLICY_SID = "DenyUnpublishedFiles"
+
+
+def staged_object_resources(bucket_name):
+    """
+    Return the ARNs of the objects in a bucket that are staged for
+    publication (or still being removed after a staging was
+    abandoned), and so must not be readable.
+    """
+    prefixes = {
+        staging.prefix() for staging in AWSStaging.objects.filter(bucket_name=bucket_name)
+    }
+    return [f"arn:aws:s3:::{bucket_name}/{prefix}*" for prefix in sorted(prefixes)]
+
+
+def open_bucket_denies_prefix(bucket_name, prefix):
+    """
+    Check that the open bucket's current policy denies reads of the
+    objects under a prefix.
+    """
+    s3 = create_s3_client()
+    try:
+        policy = json.loads(s3.get_bucket_policy(Bucket=bucket_name)["Policy"])
+    except ClientError:
+        return False
+    resource = f"arn:aws:s3:::{bucket_name}/{prefix}*"
+    for statement in policy.get("Statement", []):
+        resources = statement.get("Resource", [])
+        if isinstance(resources, str):
+            resources = [resources]
+        if (statement.get("Effect") == "Deny"
+                and statement.get("Principal") == "*"
+                and not statement.get("Condition")
+                and statement.get("Action") in ("s3:GetObject*", "s3:*", "*")
+                and resource in resources):
+            return True
+    return False
+
+
+def write_open_bucket_policy(bucket_name):
+    """
+    Make the open bucket readable by everyone, except for the files
+    that are staged for publication.
+    """
+    s3 = create_s3_client()
+    put_public_access_block(s3, bucket_name, False)
+    set_open_bucket_policy(bucket_name, create_open_bucket_policy(bucket_name))
 
 
 def set_open_bucket_policy(bucket_name, bucket_policy):
@@ -1006,16 +1072,8 @@ def update_open_bucket_policy(project, bucket_name):
     - Ensure that AWS credentials (Access Key and Secret Key)
     are properly configured for the S3 client used in this function.
     """
-    bucket_policy = ""
     if project.access_policy == AccessPolicy.OPEN:
-        s3 = create_s3_client()
-        if s3 is None:
-            return
-        put_public_access_block(s3, bucket_name, False)
-        bucket_policy = create_open_bucket_policy(bucket_name)
-
-    if bucket_policy not in [None, ""]:
-        set_open_bucket_policy(bucket_name, bucket_policy)
+        write_open_bucket_policy(bucket_name)
 
 
 def create_controlled_bucket_policy(bucket_name):
@@ -1602,6 +1660,69 @@ def create_s3_access_point(project, access_point_name, bucket_name, account_id):
     return access_point
 
 
+def is_private_bucket_project(project):
+    """
+    Whether a project's files go to a bucket that is only readable
+    through access points.
+    """
+    return project.access_policy != AccessPolicy.OPEN or bool(project.georestricted)
+
+
+def prepare_project_bucket(s3, bucket_name, project):
+    """
+    Create the bucket for a project's files if it does not exist, and
+    turn on access logging.
+    """
+    bucket_created = False
+
+    try:
+        create_s3_bucket(s3, bucket_name)
+        bucket_created = True
+    except s3.exceptions.BucketAlreadyExists:
+        raise Exception(f"A bucket named {bucket_name} already exists.")
+    except s3.exceptions.BucketAlreadyOwnedByYou:
+        bucket_created = False
+
+    # Set the bucket policy only if the bucket was newly created
+    # and has controlled access
+    if bucket_created and project.access_policy != AccessPolicy.OPEN or project.georestricted:
+        controlled_policy = create_controlled_bucket_policy(bucket_name)
+        s3.put_bucket_policy(Bucket=bucket_name, Policy=controlled_policy)
+
+    put_bucket_logging(
+        s3, bucket_name, settings.S3_SERVER_ACCESS_LOG_BUCKET, bucket_name + "/logs/"
+    )
+
+
+def missing_s3_files(folder_path, s3_prefix, bucket_name):
+    """
+    Return the paths of the files in a local folder that are missing
+    from S3 under the given prefix, or whose size differs.
+    """
+    s3 = create_s3_client()
+    remote = {}
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket_name, Prefix=s3_prefix):
+        for item in page.get("Contents", []):
+            remote[item["Key"]] = item["Size"]
+
+    missing = []
+    for root, _, files in os.walk(folder_path):
+        for name in files:
+            path = os.path.join(root, name)
+            relpath = os.path.relpath(path, folder_path)
+            if remote.get(s3_prefix + relpath) != os.path.getsize(path):
+                missing.append(relpath)
+    return sorted(missing)
+
+
+def delete_s3_prefix(bucket_name, prefix):
+    """
+    Delete every object under a prefix.
+    """
+    s3 = create_s3_resource()
+    s3.Bucket(bucket_name).objects.filter(Prefix=prefix).delete()
+
+
 def upload_project_to_S3(project):
     """
         Upload project files to an S3 bucket and configure access policies.
@@ -1636,25 +1757,15 @@ def upload_project_to_S3(project):
     if s3 is None or bucket_name is None:
         return
 
-    bucket_created = False
+    prepare_project_bucket(s3, bucket_name, project)
 
-    try:
-        create_s3_bucket(s3, bucket_name)
-        bucket_created = True
-    except s3.exceptions.BucketAlreadyExists:
-        raise Exception(f"A bucket named {bucket_name} already exists.")
-    except s3.exceptions.BucketAlreadyOwnedByYou:
-        bucket_created = False
+    # A copy made before publication that was not released (because
+    # publication was interrupted) would keep the files closed.
+    AWSStaging.objects.filter(
+        project__isnull=True, bucket_name=bucket_name,
+        slug=project.slug, version=project.version,
+    ).exclude(status=AWSStaging.Status.REMOVING).delete()
 
-    # Set the bucket policy only if the bucket was newly created
-    # and has controlled access
-    if bucket_created and project.access_policy != AccessPolicy.OPEN or project.georestricted:
-        controlled_policy = create_controlled_bucket_policy(bucket_name)
-        s3.put_bucket_policy(Bucket=bucket_name, Policy=controlled_policy)
-
-    put_bucket_logging(
-        s3, bucket_name, settings.S3_SERVER_ACCESS_LOG_BUCKET, bucket_name + "/logs/"
-    )
     folder_path = project.file_root()
     s3_prefix = f"{project.slug}/{project.version}/"
     send_files_to_s3(folder_path, s3_prefix, bucket_name, project)
