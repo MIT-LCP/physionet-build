@@ -83,6 +83,41 @@ def create_published_project_zip(project_id):
     project = models.PublishedProject.objects.get(id=project_id)
     project.make_zip()
 
+    # If the files were copied to AWS before publication, send the zip
+    # file too
+    if models.AWS.objects.filter(project=project, sent_files=True).exists():
+        send_zip_to_s3(project.id, verbose_name='Send zip file to AWS: {}'.format(project))
+
+
+@background()
+def stage_project_files_in_s3(staging_id):
+    """
+    Copy an active project's files to S3 before publication, with
+    access closed. See project.cloud.staging.
+    """
+    from project.cloud.staging import stage_files
+    stage_files(staging_id)
+
+
+@background()
+def remove_staged_files_from_s3(staging_id):
+    """
+    Delete files that were copied to S3 for a publication that is not
+    going to happen. See project.cloud.staging.
+    """
+    from project.cloud.staging import remove_staged_files
+    remove_staged_files(staging_id)
+
+
+@associated_task('project.PublishedProject', 'project_id', read_only=True)
+@background()
+def send_zip_to_s3(project_id):
+    """
+    Upload a published project's zip file to S3.
+    """
+    from project.cloud.staging import send_zip
+    send_zip(project_id)
+
 
 @background()
 def refresh_scholar_data(doi):
@@ -179,6 +214,11 @@ def refresh_citing_works(core_project_id):
 # falls during system maintenance
 SCHEDULED_PUBLISH_MAINTENANCE_DELAY = datetime.timedelta(minutes=15)
 
+# How long to wait before checking again whether a project's files have
+# been copied to AWS, if the scheduled publication time arrives first.
+# (Publication also starts as soon as the copy is complete.)
+SCHEDULED_PUBLISH_STAGING_DELAY = datetime.timedelta(minutes=30)
+
 
 @background()
 def publish_scheduled_project(project_id):
@@ -198,6 +238,7 @@ def publish_scheduled_project(project_id):
     """
     # Imported here to avoid circular imports
     from console.utility import publish_active_project
+    from project.cloud import staging
     import notification.utility as notification
 
     project = models.ActiveProject.objects.filter(id=project_id).first()
@@ -220,6 +261,25 @@ def publish_scheduled_project(project_id):
         )
         return
 
+    # The project cannot be published until its files are in AWS
+    slug = project.scheduled_publish_slug or None
+    staging_failure = None
+    if (staging.aws_staging_required(project) and not project.is_on_hold
+            and project.is_publishable() and staging.aws_staging_ready(project, slug) is None):
+        current = staging.current_aws_staging(project)
+        if (staging.staging_is_current(current, project, slug)
+                and current.status == models.AWSStaging.Status.FAILED):
+            staging_failure = 'The files could not be copied to AWS: {}'.format(current.error)
+        else:
+            staging.start_aws_staging(project, slug)
+            LOGGER.info('Scheduled publication of %s deferred: copying files to AWS', project)
+            publish_scheduled_project(
+                project_id,
+                schedule=timezone.now() + SCHEDULED_PUBLISH_STAGING_DELAY,
+                verbose_name='Scheduled publication: {}'.format(project),
+            )
+            return
+
     # Claim the schedule, so that duplicate tasks do not publish twice
     claimed = models.ActiveProject.objects.filter(
         id=project_id, scheduled_publish_datetime=scheduled_datetime,
@@ -233,7 +293,7 @@ def publish_scheduled_project(project_id):
     elif not project.is_publishable():
         reason = 'The project is no longer publishable.'
     else:
-        reason = None
+        reason = staging_failure
     if reason:
         LOGGER.warning('Scheduled publication of %s failed: %s', project, reason)
         notification.scheduled_publish_failed_notify(project, scheduled_datetime, reason)

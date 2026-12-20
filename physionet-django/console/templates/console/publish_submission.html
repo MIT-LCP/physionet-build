@@ -76,16 +76,38 @@
         Something has gone wrong. The project should be publishable at this point but it is not. Please check it.
       {% endif %}
     </p>
+    {% if aws_staging_required %}
+      <div class="alert {% if aws_staging.status == aws_staging.Status.FAILED %}alert-danger{% elif aws_staging.status == aws_staging.Status.READY and aws_staging_current %}alert-success{% else %}alert-secondary{% endif %}" id="aws-staging">
+        <strong>Copy in AWS:</strong>
+        {% if not aws_staging %}
+          The project can only be published once its files are in AWS. Submitting the form below copies them there, and the project is published once the copy is complete. Nobody outside the team can read the copy before publication.
+        {% elif aws_staging.status == aws_staging.Status.FAILED %}
+          copying the files to <code>{{ aws_staging.s3_uri }}</code> failed: {{ aws_staging.error }}
+          Submit the form below to try again.
+        {% elif not aws_staging_current %}
+          the files have changed since they were copied to <code>{{ aws_staging.s3_uri }}</code>. They are copied again when the form below is submitted, or when the scheduled publication time arrives.
+        {% elif aws_staging.status == aws_staging.Status.UPLOADING %}
+          the files are being copied to <code>{{ aws_staging.s3_uri }}</code> (started {{ aws_staging.creation_datetime }}). Nobody outside the team can read them before publication.
+        {% else %}
+          the files were copied to <code>{{ aws_staging.s3_uri }}</code> on {{ aws_staging.finished_datetime }}. Nobody outside the team can read them until the project is published.
+        {% endif %}
+      </div>
+    {% endif %}
     {% if project.scheduled_publish_datetime %}
       <div class="alert alert-info">
         <p>
-          <strong>Scheduled publication:</strong> this project will be published automatically at
-          {% get_current_timezone as TIME_ZONE %}{{ project.scheduled_publish_datetime }} ({{ TIME_ZONE }}){% if project.scheduled_publish_slug and not project.is_new_version %} with the slug <code>{{ project.scheduled_publish_slug }}</code>{% endif %}.
+          {% get_current_timezone as TIME_ZONE %}
+          {% if scheduled_publish_due %}
+            <strong>Publication pending:</strong> this project will be published as soon as its files have been copied to AWS{% if project.scheduled_publish_slug and not project.is_new_version %}, with the slug <code>{{ project.scheduled_publish_slug }}</code>{% endif %}.
+          {% else %}
+            <strong>Scheduled publication:</strong> this project will be published automatically at
+            {{ project.scheduled_publish_datetime }} ({{ TIME_ZONE }}){% if aws_staging_required %}, or once its files have been copied to AWS if that is later{% endif %}{% if project.scheduled_publish_slug and not project.is_new_version %}, with the slug <code>{{ project.scheduled_publish_slug }}</code>{% endif %}.
+          {% endif %}
           To change the schedule, submit the form below with a new time, or leave the time blank to publish now.
         </p>
         <form action="" method="post" class="mb-0">
           {% csrf_token %}
-          <button class="btn btn-outline-danger btn-sm" name="cancel_scheduled_publication" type="submit">Cancel scheduled publication</button>
+          <button class="btn btn-outline-danger btn-sm" name="cancel_scheduled_publication" type="submit">Cancel {% if scheduled_publish_due %}publication{% else %}scheduled publication{% endif %}</button>
         </form>
       </div>
     {% endif %}

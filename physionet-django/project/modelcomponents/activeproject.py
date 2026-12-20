@@ -556,6 +556,8 @@ class ActiveProject(Metadata, UnpublishedProject, SubmissionInfo):
         self.anonymous.all().delete()
         self.revieweraccessrequests.filter(is_active=True).update(is_active=False)
 
+        self.remove_aws_staging()
+
         if clear_files:
             self.clear_files()
 
@@ -945,6 +947,8 @@ class ActiveProject(Metadata, UnpublishedProject, SubmissionInfo):
                 self.save()
                 CopyeditLog.objects.create(project=self, is_reedit=True)
                 self.authors.all().update(approval_datetime=None)
+                # The files may change, so a copy in AWS is out of date
+                self.remove_aws_staging()
 
     def approve_author(self, author):
         """
@@ -1074,12 +1078,25 @@ class ActiveProject(Metadata, UnpublishedProject, SubmissionInfo):
             slugs.add(self.scheduled_publish_slug)
         return slugs
 
-    def cancel_scheduled_publication(self):
+    def cancel_scheduled_publication(self, remove_staging=True):
         """
         Cancel a scheduled publication of the project.
+
+        Unless remove_staging is False, any copy of the files made in
+        AWS for the publication is removed.
         """
         self.scheduled_publish_datetime = None
         self.save(update_fields=['scheduled_publish_datetime'])
+        if remove_staging:
+            self.remove_aws_staging()
+
+    def remove_aws_staging(self):
+        """
+        Remove any copy of the files made in AWS ahead of publication.
+        """
+        # Imported here to avoid circular imports
+        from project.cloud.staging import remove_aws_staging
+        remove_aws_staging(self)
 
     def clear_files(self):
         """
