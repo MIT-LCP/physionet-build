@@ -72,6 +72,9 @@ Applied: {{ application.application_datetime|date }}</p>
 
 {% if application.reference_contact_datetime %}
   <ul><li>Contact date: {{ application.reference_contact_datetime|date }}<br />
+  {% if application.reactivated_datetime %}
+    Reopened: {{ application.reactivated_datetime|date }}, when the reference responded after the application expired<br />
+  {% endif %}
   {% if application.reference_response_datetime %}
     Response date: {{ application.reference_response_datetime|date }}<br />
     Approved: {{ application.get_reference_response_display }}<br />

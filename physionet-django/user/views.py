@@ -32,6 +32,7 @@ from notification.utility import (
     credential_application_request,
     get_url_prefix,
     notify_account_registration,
+    notify_credential_reactivated,
     notify_primary_email,
     process_credential_complete,
     training_application_request,
@@ -1502,8 +1503,15 @@ def _credential_reference(request, application_slug, verification_token=None):
         if application.reference_response_datetime is not None:
             return render(request, 'user/credential_reference_already_responded.html')
 
-        if application.status != CredentialApplication.Status.PENDING:
-            return render(request, 'user/credential_reference_closed.html', {'found': True})
+        # A reference who answers soon after the application expired without
+        # their response reopens it, but only by submitting the form: opening
+        # the link (for example by an email scanner) changes nothing.
+        reactivating = application.can_be_reactivated()
+        if application.status != CredentialApplication.Status.PENDING and not reactivating:
+            return render(request, 'user/credential_reference_closed.html', {
+                'found': True,
+                'expired': application.expired_without_reference_response() and not application.applicant_moved_on(),
+            })
 
         if not request.user.is_authenticated:
             return auth_views.redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
@@ -1523,6 +1531,8 @@ def _credential_reference(request, application_slug, verification_token=None):
         if request.method == 'POST':
             form = forms.CredentialReferenceForm(data=request.POST, instance=application)
             if form.is_valid():
+                if reactivating:
+                    application.reactivate()
                 application = form.save(reference_user=request.user)
                 submitted = True
             else:
@@ -1532,6 +1542,8 @@ def _credential_reference(request, application_slug, verification_token=None):
         # Send email after the response is committed and the lock is released.
         if application.reference_response == 1:
             process_credential_complete(request, application, include_comments=False)
+        elif reactivating:
+            notify_credential_reactivated(request, application)
 
         response = 'verifying' if application.reference_response == 2 else 'denying'
         return render(request, 'user/credential_reference_complete.html',
