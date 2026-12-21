@@ -1097,6 +1097,14 @@ class CredentialApplication(models.Model):
                                           blank=True)
     revoked_datetime = models.DateTimeField(null=True)
     reference_reminder_datetime = models.DateTimeField(null=True)
+    # The reviewer who chose automatic approval when contacting the reference.
+    # The application is approved in their name if the supervisor confirms
+    # without concerns.
+    auto_approval_reviewer = models.ForeignKey(
+        'user.User', null=True, blank=True, related_name='auto_approval_applications',
+        on_delete=models.SET_NULL,
+    )
+    auto_approved = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         default_permissions = ('change',)
@@ -1244,7 +1252,16 @@ class CredentialApplication(models.Model):
         Note that this may also affect the "known" status of the reference.
         """
         self.reference_contact_datetime = None
+        # The reviewer's choice applied to this reference only.
+        self.auto_approval_reviewer = None
         self.save()
+
+    def auto_approval_eligible(self):
+        """
+        Whether a reviewer may choose automatic approval: the applicant is a
+        student and the reference is their supervisor.
+        """
+        return self.researcher_category in (0, 7) and self.reference_category == 0
 
     def update_review_status(self, review_status):
         """
