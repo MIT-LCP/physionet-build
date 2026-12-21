@@ -1,4 +1,5 @@
-from django.test import TestCase
+from django.core import mail
+from django.test import TestCase, override_settings
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
@@ -290,3 +291,93 @@ class CredentialReferenceAccountTests(TestCase):
         self.assertEqual(self.client.post(self.url, self.response_data).status_code, 403)
         self.application.refresh_from_db()
         self.assertIsNone(self.application.reference_response_datetime)
+
+
+@override_settings(MAX_DAYS_TO_REACTIVATE_AFTER_AUTO_REJECTION=90)
+class ReactivationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.applicant = User.objects.create_user(
+            username='lateapplicant', email='lateapplicant@example.com',
+            password='Tester11!', is_active=True,
+            first_names='Lee', last_name='Applicant',
+        )
+        cls.reference = User.objects.create_user(
+            username='latereference', email='latereference@example.com',
+            password='Tester11!', is_active=True,
+        )
+
+    def setUp(self):
+        self.application = CredentialApplication.objects.create(
+            user=self.applicant, slug='late-reference-test',
+            first_names='Lee', last_name='Applicant', researcher_category=3,
+            reference_name='Late Reference', reference_email='latereference@example.com',
+            reference_verification_token='late-token', reference_contact_datetime=timezone.now(),
+        )
+        CredentialReview.objects.create(application=self.application, status=30)
+        self.application.auto_reject(CredentialApplication.AutoRejectionReason.NO_RESPONSE_FROM_REFERENCE)
+        self.url = reverse('credential_reference_verification', args=[
+            self.application.slug, self.application.reference_verification_token,
+        ])
+
+    def respond(self, reference_response):
+        self.client.force_login(self.reference)
+        response = self.client.post(self.url, {
+            'reference_response': reference_response,
+            'reference_response_text': 'I supervise this applicant.',
+        })
+        self.application.refresh_from_db()
+        return response
+
+    def assert_not_reopened(self):
+        self.application.refresh_from_db()
+        self.assertEqual(self.application.status, CredentialApplication.Status.REJECTED)
+        self.assertIsNone(self.application.reactivated_datetime)
+        self.assertIsNone(self.application.reference_response_datetime)
+
+    def test_opening_the_link_does_not_reopen_the_application(self):
+        self.assertRedirects(self.client.get(self.url), f'/login/?next={self.url}', fetch_redirect_response=False)
+        self.client.force_login(self.reference)
+        self.assertContains(self.client.get(self.url), 'Submit Response')
+        self.assert_not_reopened()
+
+    def test_late_confirmation_reopens_the_application_for_final_review(self):
+        self.respond('2')
+        self.assertEqual(self.application.status, CredentialApplication.Status.PENDING)
+        self.assertEqual(self.application.credential_review.status, 40)
+        self.assertIsNotNone(self.application.reactivated_datetime)
+        self.assertIsNone(self.application.auto_rejection_reason)
+        self.assertIsNone(self.application.decision_datetime)
+        self.assertEqual(self.application.reference_user, self.reference)
+        self.assertEqual(mail.outbox[-1].to, ['lateapplicant@example.com'])
+        self.assertIn('reopened', mail.outbox[-1].subject)
+
+    def test_late_no_rejects_the_application_with_the_right_reason(self):
+        self.respond('1')
+        self.assertEqual(self.application.status, CredentialApplication.Status.REJECTED)
+        self.assertIsNone(self.application.auto_rejection_reason)
+        self.assertIsNotNone(self.application.reactivated_datetime)
+        self.assertNotIn('did not receive a response from your reference', mail.outbox[-1].body)
+
+    def test_response_after_the_limit_is_told_the_application_expired(self):
+        self.application.decision_datetime = timezone.now() - timezone.timedelta(days=91)
+        self.application.save()
+        response = self.respond('2')
+        self.assertContains(response, 'This credentialing application has expired')
+        self.assert_not_reopened()
+
+    def test_applicant_who_moved_on_is_not_reopened(self):
+        newer = CredentialApplication.objects.create(
+            user=self.applicant, slug='late-reference-newer',
+            first_names='Lee', last_name='Applicant', researcher_category=3,
+        )
+        response = self.respond('2')
+        self.assertContains(response, 'your response is not needed')
+        self.assert_not_reopened()
+
+        newer.delete()
+        self.applicant.is_credentialed = True
+        self.applicant.save()
+        response = self.respond('2')
+        self.assertContains(response, 'your response is not needed')
+        self.assert_not_reopened()
