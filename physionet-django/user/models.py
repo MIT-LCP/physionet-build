@@ -452,6 +452,7 @@ class User(AbstractBaseUser, PermissionsMixin):
             DUASignature,
             PublishedAuthor,
             ReviewerInvitation,
+            SubmissionMessage,
         )
 
         checks = [
@@ -495,6 +496,12 @@ class User(AbstractBaseUser, PermissionsMixin):
             (
                 lambda: ReviewerInvitation.objects.filter(reviewer=self).exists(),
                 'You have been invited to review a project.',
+            ),
+            (
+                # Correspondence is retained with its project; deleting a
+                # sender must not remove it.
+                lambda: SubmissionMessage.objects.filter(sender=self).exists(),
+                'You have sent project correspondence.',
             ),
             (
                 lambda: DUASignature.objects.filter(user=self).exists(),

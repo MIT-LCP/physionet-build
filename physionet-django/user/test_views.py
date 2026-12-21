@@ -1306,6 +1306,20 @@ class TestDeleteAccount(TestCase):
         self.assertFalse(deletable)
         self.assertIn('You have been invited to review a project.', reasons)
 
+    def test_can_delete_account_submission_message_sender(self):
+        from project.models import ActiveProject, SubmissionMessage
+
+        user = self._create_user()
+        SubmissionMessage.objects.create(
+            project=ActiveProject.objects.first(),
+            sender=user,
+            sender_role=SubmissionMessage.SenderRole.AUTHOR,
+            content='Please clarify the requested changes.',
+        )
+        deletable, reasons = user.can_delete_account()
+        self.assertFalse(deletable)
+        self.assertIn('You have sent project correspondence.', reasons)
+
     def test_can_delete_account_access_request_reviewer(self):
         from project.models import DataAccessRequestReviewer, PublishedProject
 
@@ -1377,6 +1391,7 @@ class TestDeleteAccount(TestCase):
             ('project', 'dataaccessrequestreviewer', 'reviewer'),
             ('project', 'duasignature', 'user'),
             ('project', 'reviewerinvitation', 'reviewer'),
+            ('project', 'submissionmessage', 'sender'),
             ('user', 'credentialapplication', 'user'),
             ('user', 'training', 'user'),
             ('events', 'event', 'host'),
@@ -1408,6 +1423,8 @@ class TestDeleteAccount(TestCase):
             ('project', 'log', 'user'),
             ('project', 'internalnote', 'created_by'),
             ('project', 'reviewerinvitation', 'invited_by'),
+            # Read receipts are personal state, not project correspondence.
+            ('project', 'submissionmessageread', 'user'),
             # Only the submitting author can request reviewer access, and
             # authors are already blocked from deleting their account.
             ('project', 'revieweraccessrequest', 'requester'),
