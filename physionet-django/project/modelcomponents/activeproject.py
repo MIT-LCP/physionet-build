@@ -510,6 +510,36 @@ class ActiveProject(Metadata, UnpublishedProject, SubmissionInfo):
         """
         return self.under_submission() and self.submission_status != SubmissionStatus.ARCHIVED
 
+    def can_receive_submission_messages(self):
+        """Whether author-editor correspondence may be added to this project."""
+        return self.under_submission() and self.submission_status != SubmissionStatus.ARCHIVED
+
+    def unread_submission_message_count(self, user):
+        """Return author-editor messages not yet read by ``user``."""
+        return self.submission_messages.exclude(sender=user).exclude(
+            read_receipts__user=user).count()
+
+    def mark_submission_messages_read(self, user):
+        """Mark project correspondence and its notifications as read for ``user``."""
+        unread_messages = self.submission_messages.exclude(sender=user).exclude(
+            read_receipts__user=user)
+        SubmissionMessageRead.objects.bulk_create(
+            [SubmissionMessageRead(message=message, user=user)
+             for message in unread_messages],
+            ignore_conflicts=True,
+        )
+        # Import at call time to avoid the notification app's model import
+        # creating an application-startup dependency cycle.
+        from notification.models import Notification
+
+        conversation_urls = (
+            reverse('project_submission', args=(self.slug,)) + '?tab=conversation',
+            reverse('submission_info', args=(self.slug,)) + '?tab=conversation',
+        )
+        Notification.objects.filter(
+            recipient=user, is_read=False, url__in=conversation_urls,
+        ).update(is_read=True)
+
     def author_editable(self):
         """
         Whether the project can be edited by its authors
@@ -1334,3 +1364,44 @@ class InternalNote(models.Model):
 
     def __str__(self):
         return f"Note by {self.created_by} on {self.created_at}"
+
+
+class SubmissionMessage(models.Model):
+    """Author-visible correspondence associated with an active submission."""
+    class SenderRole(models.TextChoices):
+        AUTHOR = 'author', 'Author'
+        EDITORIAL = 'editorial', 'Editorial team'
+
+    class Source(models.TextChoices):
+        PORTAL = 'portal', 'Submission portal'
+        EMAIL = 'email', 'Email logged by an editor'
+
+    project = models.ForeignKey(
+        'project.ActiveProject', on_delete=models.CASCADE,
+        related_name='submission_messages')
+    sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    sender_role = models.CharField(max_length=16, choices=SenderRole.choices)
+    created_at = models.DateTimeField(auto_now_add=True)
+    sent_at = models.DateTimeField(default=timezone.now)
+    content = models.TextField()
+    source = models.CharField(max_length=16, choices=Source.choices, default=Source.PORTAL)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='recorded_submission_messages')
+
+    class Meta:
+        ordering = ('sent_at', 'created_at')
+
+    def __str__(self):
+        return f"Message by {self.sender} on {self.created_at}"
+
+
+class SubmissionMessageRead(models.Model):
+    """Tracks when a conversation participant has read a message."""
+    message = models.ForeignKey(
+        SubmissionMessage, on_delete=models.CASCADE, related_name='read_receipts')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    read_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('message', 'user')

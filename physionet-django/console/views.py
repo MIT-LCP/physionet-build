@@ -97,6 +97,7 @@ from project.models import (
     RevisionType,
     StorageRequest,
     SubmissionStatus,
+    SubmissionMessage,
     Topic,
     DepositTermsAcceptance,
     DepositTermsVersion,
@@ -321,6 +322,11 @@ def editor_home(request):
     """
     projects = ActiveProject.objects.filter(editor=request.user).order_by(
         'submission_datetime')
+    unread_editorial_message_projects = []
+    for project in projects:
+        project.unread_submission_message_count_for_user = project.unread_submission_message_count(request.user)
+        if project.unread_submission_message_count_for_user:
+            unread_editorial_message_projects.append(project)
 
     reviewer_access_requests = ReviewerAccessRequest.objects.filter(is_active=True)
     if not request.user.has_perm('project.can_assign_editor'):
@@ -367,6 +373,7 @@ def editor_home(request):
             pass
     return render(request, 'console/editor_home.html',
                   {'reviewer_access_requests': reviewer_access_requests,
+                   'unread_editorial_message_projects': unread_editorial_message_projects,
                    'reviewer_assignment_projects': reviewer_assignment_projects,
                    'external_review_projects': external_review_projects,
                    'decision_projects': decision_projects,
@@ -541,6 +548,8 @@ def submission_info_card_params(request,
     reviewer_invitations = project.reviewer_invitations.filter(
         is_active=True
     ).select_related('reviewer', 'review')
+    if request.GET.get('tab') == 'conversation':
+        project.mark_submission_messages_read(request.user)
 
     upload_agreement = getattr(project.submitting_author(), 'upload_agreement', None)
 
@@ -593,6 +602,14 @@ def submission_info_card_params(request,
         'notes': notes,
         'internal_note_form': internal_note_form,
         'reviewer_invitations': reviewer_invitations,
+        'conversation_messages': project.submission_messages.select_related('sender'),
+        'conversation_form': project_forms.SubmissionMessageForm(
+            recipient_label='project authors'),
+        'author_email_log_form': project_forms.LogAuthorEmailForm(project),
+        'conversation_action_url': reverse('submission_info', args=(project.slug,)) + '?tab=conversation',
+        'conversation_is_author_view': False,
+        'active_console_tab': request.GET.get('tab'),
+        'unread_submission_message_count': project.unread_submission_message_count(request.user),
         'upload_agreement': upload_agreement,
         'deposit_terms_acceptances': DepositTermsAcceptance.for_project(project),
         'deposit_terms_enabled': deposit_terms_enabled(),
@@ -641,6 +658,9 @@ def submission_info(request, project_slug):
     data = request.POST or None
     reassign_editor_form = forms.ReassignEditorForm(project=project, data=data)
     internal_note_form = forms.InternalNoteForm(data)
+    conversation_form = project_forms.SubmissionMessageForm(
+        recipient_label='project authors')
+    author_email_log_form = project_forms.LogAuthorEmailForm(project)
     embargo_form = forms.EmbargoFilesDaysForm()
     passphrase = ''
 
@@ -650,6 +670,43 @@ def submission_info(request, project_slug):
     ):
         messages.error(request, 'Only the project editor or a managing editor can create, revoke or '
                                 'respond to requests for reviewer links.')
+    elif 'send_submission_message' in request.POST:
+        conversation_form = project_forms.SubmissionMessageForm(
+            request.POST, recipient_label='project authors')
+        if not project.can_receive_submission_messages():
+            messages.error(request, 'Messages can only be sent while the project is under submission.')
+        elif conversation_form.is_valid():
+            submission_message = conversation_form.save(commit=False)
+            submission_message.project = project
+            submission_message.sender = user
+            submission_message.recorded_by = user
+            submission_message.sender_role = SubmissionMessage.SenderRole.EDITORIAL
+            with transaction.atomic():
+                submission_message.save()
+                notification.submission_message_notify(request, submission_message)
+            messages.success(request, 'Your message has been sent to the project authors.')
+            return redirect(f'{request.path}?tab=conversation')
+        else:
+            messages.error(request, 'Please enter a message before sending it.')
+    elif 'log_author_email' in request.POST:
+        author_email_log_form = project_forms.LogAuthorEmailForm(project, request.POST)
+        if not project.can_receive_submission_messages():
+            messages.error(request, 'Correspondence can only be logged while the project is under submission.')
+        elif author_email_log_form.is_valid():
+            author = author_email_log_form.cleaned_data['author']
+            SubmissionMessage.objects.create(
+                project=project,
+                sender=author.user,
+                sender_role=SubmissionMessage.SenderRole.AUTHOR,
+                sent_at=author_email_log_form.cleaned_data['sent_at'],
+                content=author_email_log_form.cleaned_data['content'],
+                source=SubmissionMessage.Source.EMAIL,
+                recorded_by=user,
+            )
+            messages.success(request, 'The author email has been added to the editorial conversation.')
+            return redirect(f'{request.path}?tab=conversation')
+        else:
+            messages.error(request, 'Please correct the email log fields below.')
     elif 'generate_passphrase' in request.POST and not project.submission_status == SubmissionStatus.ARCHIVED:
         _, passphrase = project.generate_anonymous_access(hide_authors=False)
     elif 'generate_passphrase_masked' in request.POST and not project.submission_status == SubmissionStatus.ARCHIVED:
@@ -842,6 +899,8 @@ def submission_info(request, project_slug):
                    ),
                    'copyedit_logs': copyedit_logs,
                    'passphrase': passphrase,
+                   'conversation_form': conversation_form,
+                   'author_email_log_form': author_email_log_form,
                    }
                   )
 

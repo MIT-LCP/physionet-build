@@ -53,6 +53,7 @@ from project.models import (
     Reference,
     ScholarData,
     StorageRequest,
+    SubmissionMessage,
     SubmissionStatus,
     Topic,
     UploadedDocument,
@@ -304,11 +305,15 @@ def project_home(request):
     pending_author_approvals = []
     missing_affiliations = []
     pending_revisions = []
+    unread_editorial_messages = []
 
     active_projects = ActiveProject.objects.filter(authors__user=user).exclude(
         submission_status=SubmissionStatus.ARCHIVED).order_by("-creation_datetime")
 
     for p in active_projects:
+        p.unread_submission_message_count_for_user = p.unread_submission_message_count(user)
+        if p.unread_submission_message_count_for_user:
+            unread_editorial_messages.append(p)
         if (p.submission_status == SubmissionStatus.NEEDS_APPROVAL
                 and not p.all_authors_approved()):
             if p.authors.get(user=user).is_submitting:
@@ -340,6 +345,7 @@ def project_home(request):
         + len(missing_affiliations)
         + len(pending_revisions)
         + len(pending_author_approvals)
+        + len(unread_editorial_messages)
         + len(data_access_requests)
     )
 
@@ -356,6 +362,7 @@ def project_home(request):
             'data_access_requests': data_access_requests,
             'manages_data_access': managed_projects.exists(),
             'pending_revisions': pending_revisions,
+            'unread_editorial_messages': unread_editorial_messages,
             'task_count': task_count,
             'archive_view_days': ARCHIVE_VIEW_DAYS,
         },
@@ -1650,10 +1657,28 @@ def project_submission(request, project_slug, **kwargs):
 
     author_comments_form = forms.AuthorCommentsForm() if is_submitting and project.author_editable() else None
     reviewer_access_form = None
+    conversation_form = forms.SubmissionMessageForm()
 
     if request.method == 'POST':
+        if 'send_submission_message' in request.POST:
+            conversation_form = forms.SubmissionMessageForm(data=request.POST)
+            if not project.can_receive_submission_messages():
+                messages.error(request, 'Messages can only be sent while the project is under submission.')
+            elif conversation_form.is_valid():
+                submission_message = conversation_form.save(commit=False)
+                submission_message.project = project
+                submission_message.sender = user
+                submission_message.recorded_by = user
+                submission_message.sender_role = SubmissionMessage.SenderRole.AUTHOR
+                with transaction.atomic():
+                    submission_message.save()
+                    notification.submission_message_notify(request, submission_message)
+                messages.success(request, 'Your message has been sent to the editorial team.')
+                return redirect(f'{request.path}?tab=conversation')
+            else:
+                messages.error(request, utility.get_form_errors(conversation_form))
         # Handle project submission or resubmission
-        if ('submit_project' in request.POST or 'resubmit_project' in request.POST) and is_submitting:
+        elif ('submit_project' in request.POST or 'resubmit_project' in request.POST) and is_submitting:
             is_resubmit = 'resubmit_project' in request.POST
             author_comments_form = forms.AuthorCommentsForm(data=request.POST)
             can_submit = project.is_resubmittable() if is_resubmit else project.is_submittable()
@@ -1803,6 +1828,9 @@ def project_submission(request, project_slug, **kwargs):
     timeline_events = submission_timeline_events(
         project, edit_logs or (), copyedit_logs or (), hold_logs or (),
     )
+    if request.GET.get('tab') == 'conversation':
+        project.mark_submission_messages_read(user)
+    unread_submission_message_count = project.unread_submission_message_count(user)
 
     return render(
         request,
@@ -1826,6 +1854,15 @@ def project_submission(request, project_slug, **kwargs):
             "reviewer_access_form": reviewer_access_form,
             "anonymous_access": anonymous_access,
             "anonymous_access_url": anonymous_access_url,
+            "conversation_messages": project.submission_messages.select_related('sender'),
+            "conversation_form": conversation_form,
+            "unread_submission_message_count": unread_submission_message_count,
+            "conversation_action_url": '',
+            "conversation_is_author_view": True,
+            "active_submission_tab": (
+                'conversation' if (request.GET.get('tab') == 'conversation' or conversation_form.errors)
+                else request.GET.get('tab')
+            ),
         },
     )
 

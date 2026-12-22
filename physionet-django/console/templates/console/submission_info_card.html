@@ -4,10 +4,13 @@
   <div class="card-header">
     <ul class="nav nav-tabs">
       <li class="nav-item">
-        <a class="nav-link {% if not passphrase %} active {% endif %}" id="info-tab" data-toggle="tab" href="#info" role="tab" aria-controls="info" aria-selected="true">Project Information</a>
+        <a class="nav-link {% if not passphrase and active_console_tab != 'conversation' %} active {% endif %}" id="info-tab" data-toggle="tab" href="#info" role="tab" aria-controls="info" aria-selected="true">Project Information</a>
       </li>
       <li class="nav-item">
         <a class="nav-link" id="timeline-tab" data-toggle="tab" href="#timeline" role="tab" aria-controls="timeline" aria-selected="false">Submission Timeline</a>
+      </li>
+      <li class="nav-item">
+        <a class="nav-link {% if active_console_tab == 'conversation' %} active {% endif %}" id="conversation-tab" href="?tab=conversation" role="tab" aria-controls="conversation" aria-selected="false">Editorial conversation{% if unread_submission_message_count %} <span class="badge badge-warning">{{ unread_submission_message_count }}</span>{% endif %}</a>
       </li>
       {% if metadata_edit_logs %}
       <li class="nav-item">
@@ -68,7 +71,7 @@
   <div class="card-body">
     <div class="tab-content">
       {# Project Information #}
-      <div class="tab-pane fade {% if not passphrase %} show active {% endif %}" id="info" role="tabpanel" aria-labelledby="info-tab">
+      <div class="tab-pane fade {% if not passphrase and active_console_tab != 'conversation' %} show active {% endif %}" id="info" role="tabpanel" aria-labelledby="info-tab">
         <p>{{ project.resource_type.id|resource_badge|safe }} {{ project.access_policy|access_badge|safe }}
           {% if georestricted_affiliation_authors %}
             <span class="badge badge-warning" title="Affiliations only in georestricted countries: {{ georestricted_affiliation_author_names }}">
@@ -141,6 +144,9 @@
       {# Submission Timeline #}
       <div class="tab-pane fade" id="timeline" role="tabpanel" aria-labelledby="timeline-tab">
         {% include "project/active_submission_timeline.html" %}
+      </div>
+      <div class="tab-pane fade {% if active_console_tab == 'conversation' %} show active {% endif %}" id="conversation" role="tabpanel" aria-labelledby="conversation-tab">
+        {% include "project/submission_conversation.html" %}
       </div>
       {# Metadata saved with each submission or resubmission #}
       {% if metadata_edit_logs %}

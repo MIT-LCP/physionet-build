@@ -83,6 +83,20 @@
           </li>
         {% endfor %}
 
+        {% for project in unread_editorial_messages %}
+          <li class="task">
+            <span class="task__icon"><i class="fa fa-envelope" aria-hidden="true"></i></span>
+            <div class="task__body">
+              <span class="task__label">Editorial message</span>
+              <a class="task__title" href="{% url 'project_submission' project.slug %}?tab=conversation">{{ project.title }}</a>
+              <span class="task__detail">{{ project.unread_submission_message_count_for_user }} unread message{{ project.unread_submission_message_count_for_user|pluralize }}</span>
+            </div>
+            <div class="task__action">
+              <a href="{% url 'project_submission' project.slug %}?tab=conversation" class="primary-button primary-button--small">View message</a>
+            </div>
+          </li>
+        {% endfor %}
+
         {% for project in pending_author_approvals %}
           <li class="task">
             <span class="task__icon"><i class="fa fa-check" aria-hidden="true"></i></span>

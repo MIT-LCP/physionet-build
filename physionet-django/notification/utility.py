@@ -339,6 +339,53 @@ def resubmit_notify(project, comments):
     send_mail(subject, body, settings.DEFAULT_FROM_EMAIL,
               [project.editor.email], fail_silently=False)
 
+
+def submission_message_notify(request, message):
+    """Notify the other party when a message is posted to a submission."""
+    project = message.project
+    sender_is_author = message.sender_role == message.SenderRole.AUTHOR
+    if sender_is_author:
+        recipients = [project.editor] if project.editor else []
+        if not recipients:
+            # A project awaiting editor assignment still needs a route for an
+            # author question, but it has no individual in-app recipient yet.
+            recipient_emails = [settings.CONTACT_EMAIL]
+        else:
+            recipient_emails = [recipient.email for recipient in recipients]
+        conversation_url = reverse('submission_info', args=(project.slug,)) + '?tab=conversation'
+    else:
+        recipients = [author.user for author in project.authors.select_related('user')]
+        recipient_emails = [recipient.email for recipient in recipients]
+        conversation_url = reverse('project_submission', args=(project.slug,)) + '?tab=conversation'
+
+    portal_url = get_url_prefix(request) + conversation_url
+
+    subject = 'New editorial message about project: {}'.format(project.title)
+    context = {
+        'project': project,
+        'message': message,
+        'sender_name': (
+            message.sender.get_full_name() if sender_is_author else 'Editorial team'),
+        'portal_url': portal_url,
+        'signature': settings.EMAIL_SIGNATURE,
+        'project_info': email_project_info(project),
+        'footer': email_footer(),
+        'SITE_NAME': settings.SITE_NAME,
+    }
+    for recipient_email in recipient_emails:
+        body = loader.render_to_string('notification/email/submission_message_notify.html', context)
+        send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [recipient_email], fail_silently=False)
+
+    for recipient in recipients:
+        if recipient != message.sender:
+            create_notification(
+                recipient=recipient,
+                notification_type=NotificationType.GENERIC,
+                message='New editorial message about project: {}'.format(project.title),
+                url=conversation_url,
+                actor=message.sender if sender_is_author else None,
+            )
+
 # ---------- Console App ---------- #
 
 

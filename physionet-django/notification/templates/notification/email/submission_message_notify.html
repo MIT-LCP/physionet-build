@@ -1,0 +1,14 @@
+{% autoescape off %}{% filter wordwrap:70 %}
+{{ project_info }}
+
+{{ sender_name }} sent a message about "{{ project.title }}":
+
+{{ message.content }}
+
+View and reply in the submission portal:
+{{ portal_url }}
+
+{{ signature }}
+
+{{ footer }}
+{% endfilter %}{% endautoescape %}

@@ -20,6 +20,19 @@
 </div>
 {% endif %}
 
+{% if unread_editorial_message_projects %}
+<div class="alert alert-info" role="alert" id="editorial-messages">
+  <ul class="mb-0">
+    {% for project in unread_editorial_message_projects %}
+    <li>
+      <a href="{% url 'submission_info' project.slug %}?tab=conversation">{{ project }}</a>:
+      {{ project.unread_submission_message_count_for_user }} unread editorial message{{ project.unread_submission_message_count_for_user|pluralize }}
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 {# Awaiting reviewer assignment #}
 <div class="card mb-3">
   <div class="card-header">

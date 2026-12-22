@@ -1,0 +1,73 @@
+<div class="p-3">
+  <p class="text-muted">
+    Messages here are visible to project authors and the editorial team. They are not visible to external reviewers.
+  </p>
+
+  {% if conversation_messages %}
+    <div class="list-group list-group-flush mb-4">
+      {% for message in conversation_messages %}
+        <article class="list-group-item px-0">
+          <div class="d-flex justify-content-between align-items-baseline">
+            {% if conversation_is_author_view and message.sender_role == 'editorial' %}
+              <strong>Editorial team</strong>
+            {% else %}
+              <strong>{{ message.sender.get_full_name|default:message.sender.username }}</strong>
+            {% endif %}
+            <small class="text-muted">{{ message.sent_at|date:"j M Y, H:i" }}</small>
+          </div>
+          {% if message.source == 'email' and message.recorded_by %}
+            <small class="text-muted">
+              Email logged by {% if conversation_is_author_view %}the editorial team{% else %}{{ message.recorded_by.get_full_name|default:message.recorded_by.username }}{% endif %}
+            </small>
+          {% endif %}
+          <div class="mt-2">{{ message.content|linebreaks }}</div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="text-muted">No editorial messages have been posted for this submission.</p>
+  {% endif %}
+
+  <form action="{{ conversation_action_url|default:'' }}" method="post">
+    {% csrf_token %}
+    <div class="form-group">
+      {{ conversation_form.content.label_tag }}
+      {{ conversation_form.content }}
+      {% for error in conversation_form.content.errors %}
+        <div class="alert alert-danger mt-2">{{ error }}</div>
+      {% endfor %}
+    </div>
+    <button class="btn btn-primary" type="submit" name="send_submission_message">
+      Send message
+    </button>
+  </form>
+
+  {% if author_email_log_form %}
+    <hr>
+    <button class="btn btn-outline-secondary" type="button" data-toggle="collapse"
+            data-target="#log-author-email" aria-expanded="{% if author_email_log_form.errors %}true{% else %}false{% endif %}"
+            aria-controls="log-author-email">
+      Log email from an author
+    </button>
+    <div class="collapse mt-3 {% if author_email_log_form.errors %}show{% endif %}" id="log-author-email">
+      <p class="text-muted">
+        Add only project-specific correspondence. This entry will be visible to all project authors and editorial staff.
+      </p>
+      <form action="{{ conversation_action_url }}" method="post">
+        {% csrf_token %}
+        {% for field in author_email_log_form %}
+          <div class="form-group">
+            {{ field.label_tag }}
+            {{ field }}
+            {% for error in field.errors %}
+              <div class="alert alert-danger mt-2">{{ error }}</div>
+            {% endfor %}
+          </div>
+        {% endfor %}
+        <button class="btn btn-secondary" type="submit" name="log_author_email">
+          Add to conversation
+        </button>
+      </form>
+    </div>
+  {% endif %}
+</div>
