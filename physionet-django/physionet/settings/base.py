@@ -324,6 +324,9 @@ MAX_REFERENCE_VERIFICATION_DAYS_BEFORE_AUTO_REJECTION = config('MAX_REFERENCE_VE
 MAX_REFERENCE_VERIFICATION_DAYS_BEFORE_AUTO_REMINDER = config('MAX_REFERENCE_VERIFICATION_DAYS_BEFORE_AUTO_REMINDER',
                                                               cast=int, default=15)
 ENABLE_CREDENTIALING_AUTO_REJECTION = config('ENABLE_CREDENTIALING_AUTO_REJECTION', default=False, cast=bool)
+# A reference who responds within this number of days after an automatic rejection reopens the application
+MAX_DAYS_TO_REACTIVATE_AFTER_AUTO_REJECTION = config('MAX_DAYS_TO_REACTIVATE_AFTER_AUTO_REJECTION',
+                                                     cast=int, default=90)
 
 # Time allowed for authors to resubmit a project after an editor requests
 # revisions. Projects that are not resubmitted by the deadline are archived.

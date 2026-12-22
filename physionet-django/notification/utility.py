@@ -1208,6 +1208,25 @@ def remind_reference_identity_check(request, application, auto_rejection_days):
               [application.user.email], fail_silently=False)
 
 
+def notify_credential_reactivated(request, application):
+    """
+    Tell the applicant that their reference responded after the application
+    expired, and that the application is under review again.
+    """
+    applicant_name = application.get_full_name()
+    subject = f'Your application for {settings.SITE_NAME} credentialing was reopened'
+    body = loader.render_to_string(
+        'notification/email/notify_credential_reactivated.html', {
+            'application': application,
+            'applicant_name': applicant_name,
+            'url_prefix': get_url_prefix(request),
+            'signature': settings.EMAIL_SIGNATURE,
+            'footer': email_footer(), 'SITE_NAME': settings.SITE_NAME,
+        })
+    send_mail(subject, body, settings.DEFAULT_FROM_EMAIL,
+              [application.user.email], fail_silently=False)
+
+
 def notify_gcp_access_request(data_access, user, project, successful):
     """
     Notify user of GCP access

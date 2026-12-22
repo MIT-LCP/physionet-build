@@ -1097,6 +1097,8 @@ class CredentialApplication(models.Model):
                                           blank=True)
     revoked_datetime = models.DateTimeField(null=True)
     reference_reminder_datetime = models.DateTimeField(null=True)
+    # When a late reference response reopened an automatically rejected application
+    reactivated_datetime = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         default_permissions = ('change',)
@@ -1316,6 +1318,42 @@ class CredentialApplication(models.Model):
         """
         self.auto_rejection_reason = reason
         self.reject(responder=None)
+
+    def expired_without_reference_response(self):
+        """
+        Whether the application was rejected automatically because the
+        reference didn't respond in time.
+        """
+        return (self.status == self.Status.REJECTED
+                and self.auto_rejection_reason == self.AutoRejectionReason.NO_RESPONSE_FROM_REFERENCE)
+
+    def applicant_moved_on(self):
+        """
+        Whether the applicant has been credentialed or applied again since.
+        """
+        return self.user.is_credentialed or not self.is_latest_by_user()
+
+    def can_be_reactivated(self):
+        """
+        Whether a late response from the reference can reopen the application:
+        it expired without a response, recently enough, and the applicant
+        hasn't moved on.
+        """
+        if not self.expired_without_reference_response() or self.decision_datetime is None:
+            return False
+        limit = timezone.timedelta(days=settings.MAX_DAYS_TO_REACTIVATE_AFTER_AUTO_REJECTION)
+        return timezone.now() - self.decision_datetime <= limit and not self.applicant_moved_on()
+
+    def reactivate(self):
+        """
+        Reopen an application that expired without a reference response, so
+        the reference's late response can be recorded.
+        """
+        self.status = self.Status.PENDING
+        self.auto_rejection_reason = None
+        self.decision_datetime = None
+        self.reactivated_datetime = timezone.now()
+        self.save()
 
 
 class CredentialReview(models.Model):
