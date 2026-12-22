@@ -1,8 +1,11 @@
 import datetime
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from events.models import CohostInvitation, Event, EventApplication, EventParticipant
+from events.models import CohostInvitation, Event, EventApplication, EventDataset, EventParticipant
+from project.models import PublishedProject
 from user.models import User
 from user.test_views import TestMixin
 
@@ -364,6 +367,82 @@ class TestEventCohosts(TestMixin):
         self.login(self.cohost)
         response = self.client.get(reverse('event_home'))
         self.assertContains(response, f'#participants-modal-{self.event.id}')
+
+    def add_event_rows(self, event, prefix, count):
+        """Add participants, and applications in every status, to an event"""
+        for index in range(count):
+            participant = User.objects.create_user(
+                email=f'{prefix}-participant-{index}@example.com', password='Tester11!',
+                username=f'{prefix}participant{index}', first_names='Participant', last_name=str(index))
+            EventParticipant.objects.create(event=event, user=participant)
+            for status in EventApplication.EventApplicationStatus:
+                applicant = User.objects.create_user(
+                    email=f'{prefix}-{status}-{index}@example.com', password='Tester11!',
+                    username=f'{prefix}{status}{index}'.lower(), first_names='Applicant', last_name=str(index))
+                EventApplication.objects.create(event=event, user=applicant, status=status)
+
+    def create_other_event(self, title):
+        return Event.objects.create(
+            title=title,
+            category='Course',
+            host=self.host,
+            start_date=datetime.date.today(),
+            end_date=datetime.date.today() + datetime.timedelta(days=7),
+        )
+
+    def count_event_home_queries(self):
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse('event_home'))
+        self.assertEqual(response.status_code, 200)
+        return len(queries)
+
+    def test_event_home_queries_do_not_grow_for_host(self):
+        """
+        The events page makes the same number of queries however many events,
+        participants and applications it lists.
+        """
+        dataset = PublishedProject.objects.first()
+        self.assertIsNotNone(dataset, 'The demo fixtures have no published project')
+        EventDataset.objects.create(event=self.event, dataset=dataset)
+
+        self.login(self.host)
+        self.add_event_rows(self.event, 'first', 1)
+        # The first request also loads cached values such as the current site
+        self.count_event_home_queries()
+        expected = self.count_event_home_queries()
+
+        self.add_event_rows(self.event, 'second', 3)
+        other_event = self.create_other_event('Second cohost test event')
+        EventParticipant.objects.create(event=other_event, user=self.cohost, is_cohost=True)
+        self.add_event_rows(other_event, 'other', 2)
+        self.assertEqual(self.count_event_home_queries(), expected)
+
+    def test_event_home_queries_do_not_grow_for_participant(self):
+        """
+        The same holds for a user who is registered for some events and
+        waiting for approval on others.
+        """
+        waitlisted = EventApplication.EventApplicationStatus.WAITLISTED
+        EventApplication.objects.create(
+            event=self.create_other_event('First waitlisted event'), user=self.participant, status=waitlisted)
+
+        self.login(self.participant)
+        # The first request also loads cached values such as the current site
+        self.count_event_home_queries()
+        expected = self.count_event_home_queries()
+
+        for index in range(2):
+            registered_event = self.create_other_event(f'Registered event {index}')
+            EventParticipant.objects.create(event=registered_event, user=self.participant)
+            self.add_event_rows(registered_event, f'registered{index}', 1)
+            waitlisted_event = self.create_other_event(f'Waitlisted event {index}')
+            EventApplication.objects.create(event=waitlisted_event, user=self.participant, status=waitlisted)
+            self.add_event_rows(waitlisted_event, f'waitlisted{index}', 1)
+        self.assertEqual(self.count_event_home_queries(), expected)
+
+        response = self.client.get(reverse('event_home'))
+        self.assertContains(response, '</i> Registered</span>', count=3)
+        self.assertContains(response, 'Awaiting approval</span>', count=3)
 
     def test_cohost_can_invite_and_cancel_cohost(self):
         self.login(self.cohost)

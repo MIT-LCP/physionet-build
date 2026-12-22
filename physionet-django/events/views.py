@@ -3,7 +3,7 @@ from datetime import datetime
 from django.http import JsonResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.contrib.auth.decorators import login_required
 from django.forms import modelformset_factory
 from django.urls import reverse
@@ -110,20 +110,6 @@ def event_home(request):
         applications__status=EventApplication.EventApplicationStatus.WAITLISTED,
     )
 
-    # Upcoming and current events, soonest first; past events, most recent first
-    events_active = sorted(
-        set(events_all.filter(end_date__gte=datetime.now())),
-        key=lambda e: (e.start_date, e.title),
-    )
-    events_past = sorted(
-        set(events_all.filter(end_date__lt=datetime.now())),
-        key=lambda e: (e.end_date, e.title),
-        reverse=True,
-    )
-    today = datetime.now().date()
-    for event in events_active:
-        event.has_started = event.start_date <= today
-
     url_prefix = notification.get_url_prefix(request)
 
     form_error = False
@@ -198,22 +184,44 @@ def event_home(request):
         if process_invitation_response(request, invitation_response_formset):
             return redirect('event_home')
 
-    # Only the events listed on this page need participant details
-    events = Event.objects.filter(
-        id__in=[event.id for event in events_active + events_past]
-    ).prefetch_related(
-        "participants",
-        "applications",
+    # Load the listed events with the users their cards and tables show, so
+    # rendering does not query once per event, participant or application
+    events = (
+        Event.objects.filter(id__in=events_all.values("id"))
+        .select_related("host__profile")
+        .prefetch_related(
+            Prefetch("participants", queryset=EventParticipant.objects.select_related("user__profile")),
+            Prefetch("applications", queryset=EventApplication.objects.select_related("user__profile")),
+        )
     )
 
+    today = datetime.now().date()
+    events_active = []
+    events_past = []
     event_details = {}
     for event in events:
+        event.cohosts = [participant for participant in event.participants.all() if participant.is_cohost]
+        event.can_manage = event.host_id == user.id or any(
+            cohost.user_id == user.id for cohost in event.cohosts
+        )
+        event.is_participant = any(
+            participant.user_id == user.id for participant in event.participants.all()
+        )
+        if event.end_date >= today:
+            event.has_started = event.start_date <= today
+            events_active.append(event)
+        else:
+            events_past.append(event)
+
         applications = event.applications.all()
         pending_applications = [
             application
             for application in applications
             if application.status == EventApplication.EventApplicationStatus.WAITLISTED
         ]
+        event.is_waitlisted = any(
+            application.user_id == user.id for application in pending_applications
+        )
         rejected_applications = [
             application
             for application in applications
@@ -252,13 +260,17 @@ def event_home(request):
             },
         ]
 
+    # Upcoming and current events, soonest first; past events, most recent first
+    events_active.sort(key=lambda e: (e.start_date, e.title))
+    events_past.sort(key=lambda e: (e.end_date, e.title), reverse=True)
+
     # making the query to get all the participation requests for the events
     # where the user is the host or an event participant with cohort status
     participation_requests = EventApplication.objects.filter(
         Q(event__host=user) | Q(event__id__in=cohost_ids),
         status=EventApplication.EventApplicationStatus.WAITLISTED,
         event__end_date__gte=datetime.now(),
-    )
+    ).select_related("event", "user__profile").prefetch_related("event__datasets__dataset")
 
     participation_response_formset = EventApplicationResponseFormSet(
         queryset=participation_requests
