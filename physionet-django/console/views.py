@@ -2397,7 +2397,12 @@ def process_credential_application(request, application_slug):
 
     ref_email = notification.contact_reference(request, application,
                                                send=False, wordwrap=False)
+    # The first contact of a student's supervisor can choose automatic approval.
+    first_contact_form = (forms.ContactCredentialRefAutoApprovalForm if application.auto_approval_eligible()
+                          else forms.ContactCredentialRefForm)
     contact_cred_ref_form = forms.ContactCredentialRefForm(initial=ref_email)
+    if application.credential_review.status == 20:
+        contact_cred_ref_form = first_contact_form(initial=ref_email)
 
     page_title = None
     title_dict = {a: k for a, k in CredentialReview.REVIEW_STATUS_LABELS}
@@ -2446,10 +2451,12 @@ def process_credential_application(request, application_slug):
             return redirect(credential_processing)
         # PROCESS REFERENCE CHECK STAGE
         elif 'accept_ref' in request.POST:
-            contact_cred_ref_form = forms.ContactCredentialRefForm(data=request.POST)
+            contact_cred_ref_form = first_contact_form(data=request.POST)
             if contact_cred_ref_form.is_valid():
                 application.update_review_status(30)
                 application.reference_contact_datetime = timezone.now()
+                if contact_cred_ref_form.cleaned_data.get('auto_approve'):
+                    application.auto_approval_reviewer = request.user
                 application.save()
                 subject = contact_cred_ref_form.cleaned_data['subject']
                 body = contact_cred_ref_form.cleaned_data['body']
@@ -2553,6 +2560,8 @@ def credential_processing(request):
             except CredentialApplication.DoesNotExist:
                 raise Http404()
             application.credential_review.delete()
+            application.auto_approval_reviewer = None
+            application.save(update_fields=['auto_approval_reviewer'])
             messages.success(request, 'The application has been reset')
 
     return render(request, 'console/credential_processing.html',

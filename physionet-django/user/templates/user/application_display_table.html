@@ -53,6 +53,9 @@ Reference's job title or position: {{ application.reference_title }}</p>
       Reference Response Date: {{ application.reference_response_datetime|date }}<br><br>
     {% endif %}
   {% endif %}
+  {% if application.auto_approved %}
+    Approved automatically when the supervisor confirmed<br>
+  {% endif %}
 {% endif %}
 
 {% if application.decision_datetime %}

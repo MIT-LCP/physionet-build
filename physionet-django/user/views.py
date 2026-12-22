@@ -1519,9 +1519,11 @@ def _credential_reference(request, application_slug, verification_token=None):
             return render(request, 'user/credential_reference_email_mismatch.html',
                           {'reference_email': application.reference_email}, status=403)
 
-        form = forms.CredentialReferenceForm(instance=application)
+        form_class = (forms.AutoApprovalReferenceForm if application.auto_approval_reviewer_id
+                      else forms.CredentialReferenceForm)
+        form = form_class(instance=application)
         if request.method == 'POST':
-            form = forms.CredentialReferenceForm(data=request.POST, instance=application)
+            form = form_class(data=request.POST, instance=application)
             if form.is_valid():
                 application = form.save(reference_user=request.user)
                 submitted = True
@@ -1530,14 +1532,17 @@ def _credential_reference(request, application_slug, verification_token=None):
 
     if submitted:
         # Send email after the response is committed and the lock is released.
-        if application.reference_response == 1:
+        if application.reference_response == 1 or application.auto_approved:
             process_credential_complete(request, application, include_comments=False)
 
         response = 'verifying' if application.reference_response == 2 else 'denying'
         return render(request, 'user/credential_reference_complete.html',
                       {'response': response, 'application': application})
 
-    return render(request, 'user/credential_reference.html', {'form': form, 'application': application})
+    return render(request, 'user/credential_reference.html', {
+        'form': form, 'application': application,
+        'auto_approval': isinstance(form, forms.AutoApprovalReferenceForm),
+    })
 
 
 @login_required

@@ -583,6 +583,18 @@ class ContactCredentialRefForm(forms.Form):
     body = forms.CharField(widget=forms.Textarea)
 
 
+class ContactCredentialRefAutoApprovalForm(ContactCredentialRefForm):
+    """
+    Contact the reference of a student applicant, with the option to approve
+    the application automatically if the supervisor confirms.
+    """
+    auto_approve = forms.BooleanField(
+        required=False, label='Approve automatically if the supervisor confirms',
+        help_text='Use only when the applicant and supervisor have academic emails at the same '
+                  'institution and nothing in the application needs a closer look. Any concern '
+                  'from the supervisor sends the application to final review.')
+
+
 class ProcessCredentialForm(forms.ModelForm):
     """
     Form to respond to a credential application

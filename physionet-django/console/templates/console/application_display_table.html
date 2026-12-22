@@ -72,6 +72,11 @@ Applied: {{ application.application_datetime|date }}</p>
 
 {% if application.reference_contact_datetime %}
   <ul><li>Contact date: {{ application.reference_contact_datetime|date }}<br />
+  {% if application.auto_approved %}
+    Automatic approval: approved when the supervisor confirmed (chosen by {{ application.responder.username|default:"a deleted account" }})<br />
+  {% elif application.auto_approval_reviewer %}
+    Automatic approval: chosen by {{ application.auto_approval_reviewer.username }}{% if application.reference_response == 2 %}; the supervisor added comments, so the application needs a final review{% endif %}<br />
+  {% endif %}
   {% if application.reference_response_datetime %}
     Response date: {{ application.reference_response_datetime|date }}<br />
     Approved: {{ application.get_reference_response_display }}<br />

@@ -1,3 +1,4 @@
+from django.core import mail
 from django.test import TestCase
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -290,3 +291,125 @@ class CredentialReferenceAccountTests(TestCase):
         self.assertEqual(self.client.post(self.url, self.response_data).status_code, 403)
         self.application.refresh_from_db()
         self.assertIsNone(self.application.reference_response_datetime)
+
+
+class AutoApprovalTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.applicant = User.objects.create_user(
+            username='student', email='student@example.edu',
+            password='Tester11!', is_active=True,
+            first_names='Sam', last_name='Student',
+        )
+        cls.supervisor = User.objects.create_user(
+            username='supervisor', email='supervisor@example.edu',
+            password='Tester11!', is_active=True,
+        )
+        cls.reviewer = User.objects.create_user(
+            username='reviewer', email='reviewer@example.com',
+            password='Tester11!', is_active=True,
+        )
+        cls.reviewer.is_superuser = True
+        cls.reviewer.save()
+
+    def setUp(self):
+        self.application = CredentialApplication.objects.create(
+            user=self.applicant, slug='auto-approval-test',
+            first_names='Sam', last_name='Student',
+            researcher_category=0, reference_category=0,
+            reference_name='Supervisor Person', reference_email='supervisor@example.edu',
+            reference_verification_token='auto-token',
+        )
+        CredentialReview.objects.create(application=self.application, status=20)
+        self.reference_url = reverse('credential_reference_verification', args=[
+            self.application.slug, self.application.reference_verification_token,
+        ])
+        self.process_url = reverse('process_credential_application', args=[self.application.slug])
+
+    def contact_reference(self, auto_approve):
+        self.client.force_login(self.reviewer)
+        data = {'accept_ref': self.applicant.id, 'subject': 'Reference requested', 'body': 'Please respond.'}
+        if auto_approve:
+            data['auto_approve'] = 'on'
+        self.client.post(self.process_url, data)
+        self.client.logout()
+        self.application.refresh_from_db()
+
+    def respond(self, **data):
+        self.client.force_login(self.supervisor)
+        data.setdefault('reference_response_text', '')
+        response = self.client.post(self.reference_url, data)
+        self.application.refresh_from_db()
+        return response
+
+    def test_reviewer_choice_is_saved_when_contacting_the_reference(self):
+        self.contact_reference(auto_approve=True)
+        self.assertEqual(self.application.auto_approval_reviewer, self.reviewer)
+        self.assertEqual(self.application.credential_review.status, 30)
+        self.assertEqual(mail.outbox[-1].to, ['supervisor@example.edu'])
+
+    def test_manual_review_by_default(self):
+        self.contact_reference(auto_approve=False)
+        self.assertIsNone(self.application.auto_approval_reviewer)
+        self.client.force_login(self.supervisor)
+        self.assertNotContains(self.client.get(self.reference_url), 'acknowledgement')
+
+    def test_choice_is_offered_only_for_a_student_and_their_supervisor(self):
+        self.client.force_login(self.reviewer)
+        self.assertContains(self.client.get(self.process_url), 'Approve automatically if the supervisor confirms')
+        self.application.researcher_category = 4
+        self.application.save()
+        self.assertNotContains(self.client.get(self.process_url), 'Approve automatically')
+        self.contact_reference(auto_approve=True)
+        self.assertIsNone(self.application.auto_approval_reviewer)
+
+    def test_confirmation_without_concerns_approves_the_application(self):
+        self.contact_reference(auto_approve=True)
+        self.respond(reference_response='2', acknowledgement='on', has_concerns='0')
+        self.assertEqual(self.application.status, CredentialApplication.Status.ACCEPTED)
+        self.assertTrue(self.application.auto_approved)
+        self.assertEqual(self.application.responder, self.reviewer)
+        self.assertEqual(self.application.reference_user, self.supervisor)
+        self.applicant.refresh_from_db()
+        self.assertTrue(self.applicant.is_credentialed)
+        self.assertEqual(mail.outbox[-1].to, ['student@example.edu'])
+        self.assertIn('pleased to say', mail.outbox[-1].body)
+
+    def assert_final_review(self, **data):
+        self.contact_reference(auto_approve=True)
+        self.respond(reference_response='2', acknowledgement='on', **data)
+        self.assertEqual(self.application.status, CredentialApplication.Status.PENDING)
+        self.assertFalse(self.application.auto_approved)
+        self.assertEqual(self.application.credential_review.status, 40)
+
+    def test_concerns_send_the_application_to_final_review(self):
+        self.assert_final_review(has_concerns='1', reference_response_text='They work with a large team.')
+
+    def test_any_comment_sends_the_application_to_final_review(self):
+        self.assert_final_review(has_concerns='0', reference_response_text='Happy to support this.')
+
+    def test_no_rejects_the_application(self):
+        self.contact_reference(auto_approve=True)
+        self.respond(reference_response='1', reference_response_text='I do not supervise this person.')
+        self.assertEqual(self.application.status, CredentialApplication.Status.REJECTED)
+        self.assertFalse(self.application.auto_approved)
+
+    def test_confirmation_requires_the_acknowledgement_and_an_answer_on_concerns(self):
+        self.contact_reference(auto_approve=True)
+        response = self.respond(reference_response='2')
+        self.assertContains(response, 'Please confirm to support this request.')
+        self.assertContains(response, 'Please answer this question.')
+        response = self.respond(reference_response='2', acknowledgement='on', has_concerns='1')
+        self.assertContains(response, 'Please describe what the reviewers should know.')
+        self.assertIsNone(self.application.reference_response_datetime)
+
+    def test_removing_or_resetting_the_reference_clears_the_choice(self):
+        self.contact_reference(auto_approve=True)
+        self.application.remove_contact_reference()
+        self.assertIsNone(self.application.auto_approval_reviewer)
+
+        self.contact_reference(auto_approve=True)
+        self.client.force_login(self.reviewer)
+        self.client.post(reverse('credential_processing'), {'reset_application': self.application.slug})
+        self.application.refresh_from_db()
+        self.assertIsNone(self.application.auto_approval_reviewer)

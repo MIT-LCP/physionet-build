@@ -742,6 +742,54 @@ class CredentialReferenceForm(forms.ModelForm):
         return application
 
 
+class AutoApprovalReferenceForm(CredentialReferenceForm):
+    """
+    Reference form for an application the reviewer marked for automatic
+    approval. A "No" rejects the application as usual; a confirmation without
+    concerns or comments approves it, and anything else goes to final review.
+    """
+    acknowledgement = forms.BooleanField(
+        required=False,
+        label="I supervise this applicant's research, and I understand that access is individual: "
+              "anyone else who works with the data, including me, needs their own approved "
+              f"{settings.SITE_NAME} account.")
+    has_concerns = forms.TypedChoiceField(
+        choices=((0, 'No'), (1, 'Yes')), coerce=int, empty_value=None, widget=forms.RadioSelect,
+        required=False,
+        label='Is there anything the reviewers should know?')
+
+    field_order = ('reference_response', 'acknowledgement', 'has_concerns', 'reference_response_text')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['reference_response'].label = (
+            "I supervise this applicant's research and support this request.")
+        self.fields['reference_response_text'].label = 'Comments for the reviewers (optional).'
+        self.fields['reference_response_text'].required = False
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if cleaned_data.get('reference_response') == 1 and not cleaned_data.get('reference_response_text'):
+            self.add_error('reference_response_text', 'Please briefly explain why.')
+        elif cleaned_data.get('reference_response') == 2:
+            if not cleaned_data.get('acknowledgement'):
+                self.add_error('acknowledgement', 'Please confirm to support this request.')
+            if cleaned_data.get('has_concerns') is None:
+                self.add_error('has_concerns', 'Please answer this question.')
+            elif cleaned_data['has_concerns'] and not cleaned_data.get('reference_response_text'):
+                self.add_error('reference_response_text', 'Please describe what the reviewers should know.')
+        return cleaned_data
+
+    def save(self, reference_user):
+        application = super().save(reference_user)
+        confirmed = (application.reference_response == 2 and not self.cleaned_data['has_concerns']
+                     and not application.reference_response_text)
+        if confirmed and application.auto_approval_reviewer is not None:
+            application.auto_approved = True
+            application.accept(responder=application.auto_approval_reviewer)
+        return application
+
+
 class CloudForm(forms.ModelForm):
     """
     Form to store the email address used for Google Cloud authentication.
