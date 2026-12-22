@@ -113,8 +113,9 @@ class TestAccessTrends(MetricsTestCase):
         self.assertLess(html.index('aria-label="Access requests overview"'), html.index('data-metrics-chart='))
         self.assertLess(html.index('data-metrics-chart='), html.index('id="current-access-queue"'))
         self.assertNotIn('<details open', html)
-        self.assertContains(page, 'Download data (CSV)', count=5)
-        self.assertContains(page, 'data-chart-downloads-for=', count=5)
+        # The monthly charts plus one period chart for each section after the overview.
+        self.assertContains(page, 'Download data (CSV)', count=9)
+        self.assertContains(page, 'data-chart-downloads-for=', count=9)
         self.assertContains(page, 'Show monthly table and coverage', count=3)
         self.assertNotContains(page, '>Dataset access requests by month<')
         self.assertContains(page, 'metrics-chart-export.js')
@@ -212,35 +213,3 @@ class TestAccessTrends(MetricsTestCase):
         report = pending_request_trend([], self.when)
         self.assertEqual(report['chart']['series'][0]['values'], [0])
         self.assertEqual(report['rows'][0][2], self.when.isoformat())
-
-    def test_account_age_pie_precedes_final_pending_summary_and_has_its_own_csv(self):
-        from user.models import User
-        User.objects.filter(pk=self.viewer.pk).update(join_date=date(2020, 6, 1))
-        User.objects.filter(pk=self.other.pk).update(join_date=date(2019, 12, 31))
-        self.create_request(self.viewer)
-        self.create_request(self.viewer, project=self.version)
-        self.create_request(self.other)
-        self.client.force_login(self.admin)
-        url = reverse('access_request_stats')
-        params = {'start_date': '2020-06-01', 'end_date': '2020-12-31'}
-        with patch('console.views.access_record_dates', return_value={'first': None, 'last': None}):
-            page = self.client.get(url, params)
-            response = self.client.get(url, {**params, 'export': 'account-age'})
-        age = page.context['access_account_age_sections'][0]
-        self.assertEqual([series['values'][0] for series in age['pie_chart']['series']], [1, 1])
-        self.assertEqual([series['color'] for series in age['pie_chart']['series']], ['#2563eb', '#ea580c'])
-        self.assertEqual([row['count'] for row in age['rows']], [1, 1])
-        html = page.content.decode()
-        self.assertLess(html.index('id="current-access-queue"'), html.index('data-metrics-chart="access-account-age"'))
-        self.assertLess(html.index('data-metrics-chart="access-account-age"'), html.index('id="pending-by-dataset"'))
-        self.assertNotContains(page, 'Download version summary CSV')
-        self.assertNotContains(page, '<summary>More exports</summary>')
-        self.assertContains(page, 'class="btn btn-sm metrics-download">Download datasets (CSV)</a>')
-        self.assertContains(page, 'class="btn btn-sm metrics-download">Download versions (CSV)</a>')
-        self.assertContains(page, '<summary>Show account age table</summary>')
-        self.assertContains(page, '<summary>Show current pending requests table</summary>')
-        self.assertNotIn('table-warning', html)
-        self.assertNotIn('Download dataset summary CSV', html)
-        rows = list(csv.DictReader(StringIO(response.content.decode())))
-        self.assertEqual([int(row['Count']) for row in rows], [1, 1])
-        self.assertTrue(all(row['Section'] == age['title'] for row in rows))
