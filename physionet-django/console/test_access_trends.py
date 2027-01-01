@@ -175,12 +175,16 @@ class TestAccessTrends(MetricsTestCase):
 
     def test_default_start_moves_forward_when_history_starts_this_year(self):
         self.client.force_login(self.admin)
-        today = timezone.localdate()
-        first = today.replace(month=1, day=2)
-        with patch('console.views.access_record_dates', return_value={'first': first, 'last': first}):
-            response = self.client.get(reverse('access_request_stats'))
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context['form'].cleaned_data['start_date'], first)
+        for today, first in [(date(2020, 1, 1), date(2020, 1, 1)), (date(2020, 6, 15), date(2020, 1, 2))]:
+            with (
+                self.subTest(today=today),
+                patch('console.views.timezone.localdate', return_value=today),
+                patch('console.views.access_record_dates', return_value={'first': first, 'last': first}),
+            ):
+                response = self.client.get(reverse('access_request_stats'))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.context['form'].cleaned_data['start_date'], first)
+                self.assertEqual(response.context['form'].cleaned_data['end_date'], today)
 
     def test_current_pending_monthly_distribution_matches_entire_queue_not_selected_dates(self):
         from console.access_trends import pending_request_trend
