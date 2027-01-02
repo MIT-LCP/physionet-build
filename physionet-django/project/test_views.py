@@ -1290,6 +1290,7 @@ class TestAccessPublished(TestMixin):
         response = self.client.get(reverse('published_project', args=(project.slug, project.version)))
 
         self.assertContains(response, 'Your training report is under review.')
+        self.assertContains(response, f'check its status on the <a href="{reverse("edit_training")}">Training</a>')
 
     def test_each_required_training_type_must_be_completed(self):
         """
